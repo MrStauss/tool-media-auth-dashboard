@@ -1,188 +1,242 @@
-from fastapi import FastAPI, File, UploadFile, Form, Request, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
-from typing import Dict, Any, Optional
-import uvicorn, uuid, shutil, asyncio, os, httpx, json
+from __future__ import annotations
+
+import json
+import os
+import uuid
+from datetime import datetime, timezone
 from pathlib import Path
-from datetime import datetime
-from dotenv import load_dotenv
-from twilio.twiml.messaging_response import MessagingResponse
-from twilio.rest import Client
-import c2pa
+from typing import Any, Dict, List, Optional
 
-# 1. Load Environment Variables
-load_dotenv()
+import uvicorn
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field
 
-# Securely pull credentials from Railway Variables
-TWILIO_ACCOUNT_SID = os.getenv("TWILIO_ACCOUNT_SID")
-TWILIO_AUTH_TOKEN = os.getenv("TWILIO_AUTH_TOKEN")
-TWILIO_NUMBER = os.getenv("TWILIO_WHATSAPP_NUMBER", "whatsapp:+14155238886")
+from config import (
+    PUBLIC_APP_URL,
+    TWILIO_ACCOUNT_SID,
+    TWILIO_AUTH_TOKEN,
+    TWILIO_CONTENT_SID,
+    TWILIO_WHATSAPP_NUMBER,
+    UPLOAD_DIR,
+    cors_allow_credentials,
+    cors_origins,
+)
+from integrations.whatsapp import WhatsAppIntegration
+from pipeline import analyze_bytes
+from upload_safety import read_upload_bytes, sanitize_filename, validate_image_bytes
 
-# Corrected Template SID from your Twilio Content Builder
-CONTENT_SID = "HXfe122e8432f88a666bcec5ba864b70a3" 
+UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
 app = FastAPI(
     title="Media Authentication API",
-    description="Full-stack prototype for AI media forensics",
-    version="1.1.0"
+    description="Phase 1 backend: honest provenance, metadata, and forensic checks",
+    version="2.0.0",
 )
 
-# 2. CORS Configuration for your Vite Frontend
+_origins = cors_origins()
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"], 
-    allow_credentials=True,
+    allow_origins=_origins,
+    allow_credentials=cors_allow_credentials(_origins),
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-UPLOAD_DIR = Path("uploads")
-UPLOAD_DIR.mkdir(exist_ok=True)
 
 class AnalysisResult(BaseModel):
     id: str
     filename: str
-    status: str 
-    trust_score: float  
-    verdict: str  
-    confidence: str  
+    status: str
+    trust_score: float
+    verdict: str
+    confidence: str
     metadata_score: float
     forensic_score: float
     details: Dict[str, Any]
     created_at: str
+    evidence: List[str] = Field(default_factory=list)
+    mime_type: Optional[str] = None
 
-# In-memory store (Postgres integration would replace this for persistence)
+
 analysis_db: Dict[str, AnalysisResult] = {}
 
-# --- PHASE 2: PROVENANCE (C2PA) ---
-def verify_c2pa_provenance(file_path: Path):
-    """Checks for cryptographic 'Content Credentials' as seen in Figma Phase 2"""
-    try:
-        reader = c2pa.Reader.from_file(str(file_path))
-        manifest = reader.get_active_manifest()
-        is_ai = any(a['label'] == 'c2pa.ai_generated' for a in manifest.v1_manifest.get('assertions', []))
-        return {
-            "exists": True, 
-            "issuer": manifest.v1_manifest.get("signature_info", {}).get("issuer"), 
-            "score": 100 if not is_ai else 50
-        }
-    except:
-        return {"exists": False, "score": 0}
 
-# --- PHASE 5: PROACTIVE TEMPLATE REPLY ---
-async def process_analysis(analysis_id: str, file_path: Path, to_number: Optional[str] = None):
-    """The Decision Engine that pushes results back to WhatsApp using Templates"""
-    result = analysis_db[analysis_id]
-    
-    # 1. Run C2PA Check
-    c2pa_data = verify_c2pa_provenance(file_path)
-    
-    # 2. Simulate Phase 3 Forensics
-    await asyncio.sleep(4) 
-    forensic_score = 88.0 
-    
-    # 3. Phase 4: Weighted Scoring
-    if c2pa_data["exists"]:
-        trust_score = (c2pa_data["score"] * 0.6) + (forensic_score * 0.4)
-    else:
-        trust_score = forensic_score
-        
-    verdict = "authentic" if trust_score > 80 else "manipulated"
-    conf = "high" if abs(trust_score - 50) > 30 else "medium"
+def _utcnow() -> str:
+    return datetime.now(timezone.utc).isoformat()
 
-    # Update Database State
-    result.status = "completed"
-    result.trust_score = trust_score
-    result.verdict = verdict
-    result.confidence = conf
-    result.metadata_score = c2pa_data["score"]
-    result.forensic_score = forensic_score
-    result.details = {"c2pa_issuer": c2pa_data.get("issuer", "N/A")}
-    analysis_db[analysis_id] = result
 
-    # 4. Push Template Result via Twilio
-    if to_number and TWILIO_ACCOUNT_SID and TWILIO_AUTH_TOKEN:
-        try:
-            client = Client(TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN)
-            
-            # Map variables to your approved template: {{1}}=Verdict, {{2}}=Score, {{3}}=URL
-            content_vars = json.dumps({
-                "1": verdict.upper(),
-                "2": f"{int(trust_score)}%",
-                "3": f"https://mediaauthenticationdashboard-production.up.railway.app/scans/{analysis_id}"
-            })
-
-            client.messages.create(
-                from_=TWILIO_NUMBER,
-                to=to_number,
-                content_sid=CONTENT_SID,
-                content_variables=content_vars
-            )
-        except Exception as e:
-            print(f"Twilio Template Error: {e}")
-
-# --- ENDPOINT: EVOLUTION API ---
-@app.post("/webhooks/evolution")
-async def evolution_webhook(request: Request):
-    data = await request.json()
-    
-    # Evolution API sends data in a 'data' object
-    message_type = data.get("event")
-    
-    if message_type == "messages.upsert":
-        message = data["data"]["message"]
-        from_number = data["data"]["key"]["remoteJid"]
-        
-        # Check if it's an image or video
-        media_type = "imageMessage" if "imageMessage" in message else "videoMessage" if "videoMessage" in message else None
-        
-        if media_type:
-            # 1. Get the media key/url from Evolution API
-            # Evolution usually requires a separate call to download media or provides a base64
-            # For this prototype, we'll trigger the analysis ID
-            analysis_id = str(uuid.uuid4())[:12]
-            
-            # 2. Initialize the Dashboard record
-            analysis_db[analysis_id] = AnalysisResult(
-                id=analysis_id, filename="whatsapp_media.jpg", status="processing",
-                trust_score=0.0, verdict="pending", confidence="low",
-                metadata_score=0.0, forensic_score=0.0, details={}, 
-                created_at=datetime.utcnow().isoformat()
-            )
-            
-            # 3. Start Analysis
-            # Note: You'll need to use the Evolution API 'download' endpoint here
-            asyncio.create_task(process_analysis(analysis_id, from_number))
-            
-    return {"status": "success"}
-
-# --- ENDPOINT: DASHBOARD UPLOAD ---
-@app.post("/analyze", response_model=AnalysisResult)
-async def analyze_media(file: UploadFile = File(...)):
-    aid = str(uuid.uuid4())[:12]
-    path = UPLOAD_DIR / f"{aid}_{file.filename}"
-    
-    with open(path, "wb") as buffer:
-        shutil.copyfileobj(file.file, buffer)
-        
+def _store_result(analysis_id: str, filename: str, payload: Dict[str, Any]) -> AnalysisResult:
+    details = dict(payload.get("details") or {})
+    details["evidence"] = payload.get("evidence") or []
+    details["why"] = payload.get("why") or payload.get("evidence") or []
+    details["c2pa_raw"] = payload.get("c2pa")
+    details["ela"] = payload.get("ela")
+    details["detector"] = payload.get("detector")
     result = AnalysisResult(
-        id=aid, filename=file.filename, status="processing",
-        trust_score=0.0, verdict="pending", confidence="low",
-        metadata_score=0.0, forensic_score=0.0, details={},
-        created_at=datetime.utcnow().isoformat()
+        id=analysis_id,
+        filename=filename,
+        status=payload.get("status", "completed"),
+        trust_score=float(payload.get("trust_score") or 0.0),
+        verdict=payload.get("verdict") or "Unverified / Inconclusive",
+        confidence=payload.get("confidence") or "low",
+        metadata_score=float(payload.get("metadata_score") or 0.0),
+        forensic_score=float(payload.get("forensic_score") or 0.0),
+        details=details,
+        created_at=_utcnow(),
+        evidence=payload.get("evidence") or [],
+        mime_type=payload.get("mime_type"),
     )
-    analysis_db[aid] = result
-    asyncio.create_task(process_analysis(aid, path))
+    analysis_db[analysis_id] = result
     return result
 
-# --- ENDPOINT: GET INDIVIDUAL SCAN ---
+
+async def run_saved_analysis(analysis_id: str, file_path: Path, filename: str) -> AnalysisResult:
+    try:
+        data = file_path.read_bytes()
+        payload = await analyze_bytes(data, filename=filename)
+        return _store_result(analysis_id, filename, payload)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        failed = AnalysisResult(
+            id=analysis_id,
+            filename=filename,
+            status="failed",
+            trust_score=0.0,
+            verdict="Unverified / Inconclusive",
+            confidence="low",
+            metadata_score=0.0,
+            forensic_score=0.0,
+            details={"error": str(exc)},
+            created_at=_utcnow(),
+            evidence=["Analysis failed before a verdict could be produced."],
+        )
+        analysis_db[analysis_id] = failed
+        return failed
+    finally:
+        file_path.unlink(missing_ok=True)
+
+
+async def save_and_analyze(data: bytes, original_filename: str) -> AnalysisResult:
+    validate_image_bytes(data)
+    analysis_id = str(uuid.uuid4())[:12]
+    safe_name = sanitize_filename(original_filename)
+    path = UPLOAD_DIR / f"{analysis_id}_{safe_name}"
+    path.write_bytes(data)
+    pending = AnalysisResult(
+        id=analysis_id,
+        filename=safe_name,
+        status="processing",
+        trust_score=0.0,
+        verdict="pending",
+        confidence="low",
+        metadata_score=0.0,
+        forensic_score=0.0,
+        details={},
+        created_at=_utcnow(),
+    )
+    analysis_db[analysis_id] = pending
+    return await run_saved_analysis(analysis_id, path, safe_name)
+
+
+def _notify_twilio(to_number: str, result: AnalysisResult) -> None:
+    if not (to_number and TWILIO_ACCOUNT_SID and TWILIO_AUTH_TOKEN and TWILIO_CONTENT_SID):
+        return
+    try:
+        from twilio.rest import Client
+
+        client = Client(TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN)
+        content_vars = json.dumps(
+            {
+                "1": result.verdict,
+                "2": f"{int(result.trust_score)}%",
+                "3": f"{PUBLIC_APP_URL}/scans/{result.id}",
+            }
+        )
+        client.messages.create(
+            from_=TWILIO_WHATSAPP_NUMBER,
+            to=to_number,
+            content_sid=TWILIO_CONTENT_SID,
+            content_variables=content_vars,
+        )
+    except Exception as exc:
+        print(f"Twilio Template Error: {exc}")
+
+
+@app.get("/health")
+async def health() -> Dict[str, str]:
+    return {"status": "ok"}
+
+
+@app.post("/analyze", response_model=AnalysisResult)
+async def analyze_media(file: UploadFile = File(...)):
+    data = await read_upload_bytes(file)
+    return await save_and_analyze(data, file.filename or "upload.bin")
+
+
 @app.get("/scans/{scan_id}", response_model=AnalysisResult)
 async def get_scan(scan_id: str):
     if scan_id not in analysis_db:
         raise HTTPException(status_code=404, detail="Scan not found")
     return analysis_db[scan_id]
 
+
+@app.get("/result/{scan_id}", response_model=AnalysisResult)
+async def get_result_alias(scan_id: str):
+    """Backward-compatible alias for older clients that still call /result/{id}."""
+    return await get_scan(scan_id)
+
+
+@app.post("/webhooks/whatsapp")
+async def whatsapp_webhook(request: Request):
+    integration = WhatsAppIntegration(analyze_callback=save_and_analyze)
+    return await integration.handle_webhook(request)
+
+
+@app.post("/webhooks/evolution")
+async def evolution_webhook(request: Request):
+    data = await request.json()
+    if data.get("event") != "messages.upsert":
+        return {"status": "ignored"}
+
+    payload = data.get("data") or {}
+    message = payload.get("message") or {}
+    key = payload.get("key") or {}
+    from_number = key.get("remoteJid")
+    media_type = (
+        "imageMessage"
+        if "imageMessage" in message
+        else "videoMessage"
+        if "videoMessage" in message
+        else None
+    )
+    if not media_type:
+        return {"status": "ignored", "reason": "no media"}
+
+    media = message.get(media_type) or {}
+    media_url = media.get("url") or payload.get("mediaUrl") or data.get("mediaUrl")
+    if not media_url:
+        return {
+            "status": "accepted",
+            "analyzed": False,
+            "reason": "Evolution media URL missing; sender id is not a file path",
+            "from": from_number,
+        }
+
+    import httpx
+
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        response = await client.get(media_url)
+        response.raise_for_status()
+        media_bytes = response.content
+
+    result = await save_and_analyze(media_bytes, media.get("fileName") or "whatsapp_media.jpg")
+    if from_number:
+        _notify_twilio(from_number, result)
+    return {"status": "success", "id": result.id, "verdict": result.verdict}
+
+
 if __name__ == "__main__":
-    # Railway automatically sets the PORT environment variable
-    port = int(os.getenv("PORT", 8000))
+    port = int(os.getenv("PORT", "8000"))
     uvicorn.run(app, host="0.0.0.0", port=port)

@@ -16,6 +16,8 @@ __pycache__/
 *.py[cod]
 .venv/
 venv/
+.pytest_cache/
+backend/.venv/
 
 # Runtime uploads from the analyzer
 backend/uploads/

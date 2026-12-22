@@ -1,94 +1,108 @@
-# backend/integrations/whatsapp.py
-from fastapi import Request, BackgroundTasks
-from twilio.twiml.messaging_response import MessagingResponse
-from twilio.rest import Client
-import aiohttp
+"""Twilio WhatsApp handler that returns real pipeline verdicts."""
+
+from __future__ import annotations
+
 import os
-from pathlib import Path
+from typing import Awaitable, Callable, Optional
+
+import aiohttp
+from fastapi import Request
+from twilio.rest import Client
+from twilio.twiml.messaging_response import MessagingResponse
+
+from config import (
+    PUBLIC_APP_URL,
+    TWILIO_ACCOUNT_SID,
+    TWILIO_AUTH_TOKEN,
+    TWILIO_WHATSAPP_NUMBER,
+)
+
+AnalyzeCallback = Callable[..., Awaitable[object]]
+
 
 class WhatsAppIntegration:
-    def __init__(self):
-        self.account_sid = os.getenv('TWILIO_ACCOUNT_SID')
-        self.auth_token = os.getenv('TWILIO_AUTH_TOKEN')
-        self.client = Client(self.account_sid, self.auth_token)
-        self.from_number = "whatsapp:+14155238886"  # Twilio sandbox number
-        
-    async def handle_webhook(self, request: Request, background_tasks: BackgroundTasks) -> str:
-        """Handle incoming WhatsApp messages"""
+    def __init__(self, analyze_callback: Optional[AnalyzeCallback] = None):
+        self.account_sid = TWILIO_ACCOUNT_SID
+        self.auth_token = TWILIO_AUTH_TOKEN
+        self.from_number = TWILIO_WHATSAPP_NUMBER
+        self.analyze_callback = analyze_callback
+        self.client = (
+            Client(self.account_sid, self.auth_token)
+            if self.account_sid and self.auth_token
+            else None
+        )
+
+    async def handle_webhook(self, request: Request) -> str:
         form = await request.form()
-        from_number = form.get('From', '').replace('whatsapp:', '')
-        body = form.get('Body', '').lower()
-        num_media = int(form.get('NumMedia', 0))
-        
+        from_number = str(form.get("From", "")).replace("whatsapp:", "")
+        num_media = int(form.get("NumMedia", 0) or 0)
         response = MessagingResponse()
-        
+
         if num_media == 0:
             response.message(
-                "👋 Welcome to Media Authenticator!\n\n"
-                "Send me an image or video and I'll analyze it for:\n"
-                "• AI-generated content (deepfakes)\n"
-                "• Photoshop manipulation\n"
-                "• Metadata verification\n"
-                "• C2PA authenticity\n\n"
-                "Your media will be analyzed securely."
+                "Welcome to Media Authenticator.\n\n"
+                "Send an image and I will check Content Credentials, disclosed AI metadata, "
+                "and forensic signals. Unknown images are labeled inconclusive, never authentic."
             )
             return str(response)
-        
-        # Process each media item
+
         for i in range(num_media):
-            media_url = form.get(f'MediaUrl{i}')
-            media_type = form.get(f'MediaContentType{i}')
-            
-            if media_type.startswith('image/') or media_type.startswith('video/'):
-                background_tasks.add_task(
-                    self._process_and_respond,
-                    media_url,
-                    media_type,
-                    from_number
-                )
-                
-                response.message(
-                    "🔍 Analysis started! I'm examining your media for signs of manipulation. "
-                    "This takes 10-30 seconds..."
-                )
+            media_url = form.get(f"MediaUrl{i}")
+            media_type = str(form.get(f"MediaContentType{i}") or "")
+            if media_type.startswith("image/"):
+                result = await self._process_and_respond(str(media_url), media_type, from_number)
+                response.message(self._format_result_message(result))
             else:
-                response.message(f"❌ Unsupported file type: {media_type}")
-        
+                response.message(f"Unsupported file type: {media_type}")
         return str(response)
-    
+
     async def _process_and_respond(self, media_url: str, media_type: str, to_number: str):
-        """Download, analyze, and respond"""
-        # Download media
+        if not media_url:
+            return {"status": "failed", "verdict": "Unverified / Inconclusive", "trust_score": 0}
+
+        auth = None
+        if self.account_sid and self.auth_token:
+            auth = aiohttp.BasicAuth(self.account_sid, self.auth_token)
+
         async with aiohttp.ClientSession() as session:
-            async with session.get(
-                media_url, 
-                auth=aiohttp.BasicAuth(self.account_sid, self.auth_token)
-            ) as resp:
-                if resp.status == 200:
-                    # Save and analyze (integrate with your analysis pipeline)
-                    content = await resp.read()
-                    
-                    # TODO: Integrate with your analysis pipeline
-                    # result = await analyze_media(content, media_type)
-                    
-                    # Send results
-                    message = self._format_result_message({"status": "completed", "trust_score": 85})
-                    self.client.messages.create(
-                        from_=self.from_number,
-                        body=message,
-                        to=f"whatsapp:{to_number}"
-                    )
-    
+            async with session.get(media_url, auth=auth) as resp:
+                if resp.status != 200:
+                    return {
+                        "status": "failed",
+                        "verdict": "Unverified / Inconclusive",
+                        "trust_score": 0,
+                        "evidence": ["Could not download the WhatsApp media."],
+                    }
+                content = await resp.read()
+
+        if self.analyze_callback is None:
+            from pipeline import analyze_bytes
+
+            payload = await analyze_bytes(content, filename="whatsapp_media")
+            result = payload
+        else:
+            stored = await self.analyze_callback(content, "whatsapp_media")
+            result = stored.model_dump() if hasattr(stored, "model_dump") else dict(stored)
+
+        if self.client and self.from_number and to_number:
+            self.client.messages.create(
+                from_=self.from_number,
+                body=self._format_result_message(result),
+                to=f"whatsapp:{to_number}",
+            )
+        return result
+
     def _format_result_message(self, result: dict) -> str:
-        """Format analysis results for WhatsApp"""
-        score = result.get('trust_score', 0)
-        verdict = result.get('verdict', 'uncertain')
-        
-        emoji = "✅" if verdict == "authentic" else "⚠️" if verdict == "suspicious" else "❌"
-        
+        score = result.get("trust_score", 0)
+        verdict = result.get("verdict", "Unverified / Inconclusive")
+        evidence = result.get("evidence") or (result.get("details") or {}).get("evidence") or []
+        scan_id = result.get("id", "")
+        report_url = f"{PUBLIC_APP_URL}/scans/{scan_id}" if scan_id else PUBLIC_APP_URL
+        bullets = "\n".join(f"• {item}" for item in evidence[:4]) or "• No evidence bullets were produced."
         return (
-            f"{emoji} *Analysis Complete*\n\n"
-            f"*Trust Score:* {score}/100\n"
-            f"*Verdict:* {verdict.replace('_', ' ').title()}\n\n"
-            f"View detailed report: https://your-dashboard.com/result/{result.get('id')}"
+            f"*Analysis Complete*\n\n"
+            f"*Verdict:* {verdict}\n"
+            f"*Trust Score:* {score}/100\n\n"
+            f"*Why we labeled it this way:*\n{bullets}\n\n"
+            f"View detailed report: {report_url}"
         )

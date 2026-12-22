@@ -1,128 +1,158 @@
-# backend/analyzers/metadata_analyzer.py
-import subprocess
+"""Extract EXIF, PNG, IPTC/XMP, and editing-software metadata without authenticity boosts."""
+
+from __future__ import annotations
+
 import json
+import shutil
+import subprocess
 from pathlib import Path
-from typing import Dict, Any, Optional
+from typing import Any, Dict, Optional, Union
+
+from PIL import Image
+from PIL.ExifTags import TAGS
+
+from analyzers.ai_signals import collect_ai_disclosure_signals, extract_png_text, open_image
+
+EDITING_SOFTWARE = (
+    "gimp",
+    "adobe photoshop",
+    "photoshop",
+    "affinity photo",
+    "affinity",
+    "pixelmator",
+    "paint.net",
+    "lightroom",
+    "snapseed",
+    "picsart",
+)
+
+
+def _exif_from_pillow(image: Image.Image) -> Dict[str, Any]:
+    raw = {}
+    try:
+        exif = image.getexif()
+    except Exception:
+        exif = None
+    if not exif:
+        return raw
+    for tag_id, value in exif.items():
+        name = TAGS.get(tag_id, str(tag_id))
+        if isinstance(value, bytes):
+            try:
+                value = value.decode("utf-8", "replace")
+            except Exception:
+                value = repr(value)
+        raw[name] = value
+    return raw
+
+
+def _exiftool_json(path: Path) -> Dict[str, Any]:
+    if not shutil.which("exiftool"):
+        return {}
+    try:
+        result = subprocess.run(
+            ["exiftool", "-json", "-a", "-u", "-n", str(path)],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        if result.returncode != 0 or not result.stdout.strip():
+            return {}
+        payload = json.loads(result.stdout)
+        if isinstance(payload, list) and payload:
+            return payload[0]
+    except Exception:
+        return {}
+    return {}
+
+
+def is_editing_software(software: Optional[str]) -> bool:
+    if not software:
+        return False
+    lowered = software.lower()
+    return any(name in lowered for name in EDITING_SOFTWARE)
+
 
 class MetadataAnalyzer:
-    """Extract and verify C2PA, EXIF, and forensic metadata"""
-    
-    def __init__(self):
-        self.weights = {
-            'c2pa_valid': 0.4,
-            'camera_signature': 0.3,
-            'editing_software': 0.2,
-            'consistency': 0.1
-        }
-    
-    async def analyze(self, file_path: Path) -> Dict[str, Any]:
-        results = {
-            'c2pa': await self._check_c2pa(file_path),
-            'exif': await self._extract_exif(file_path),
-            'forensic_metadata': await self._forensic_metadata(file_path),
-            'score': 0.0,
-            'risk_factors': []
-        }
-        
-        # Calculate score
-        score = 0.0
-        
-        # C2PA validation
-        if results['c2pa'].get('valid'):
-            score += self.weights['c2pa_valid']
-        elif results['c2pa'].get('exists'):
-            results['risk_factors'].append("C2PA manifest present but invalid")
-        
-        # Camera signature check
-        if results['exif'].get('make') and results['exif'].get('model'):
-            score += self.weights['camera_signature']
+    """Extract provenance-related metadata. Editing software never increases authenticity."""
+
+    async def analyze(
+        self,
+        source: Union[Path, bytes],
+        mime_type: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        if isinstance(source, Path):
+            data = source.read_bytes()
+            path = source
         else:
-            results['risk_factors'].append("Missing camera EXIF data")
-        
-        # Editing software detection
-        software = results['exif'].get('software', '')
-        if not software or software in ['GIMP', 'Adobe Photoshop', 'Affinity Photo']:
-            score += self.weights['editing_software']
-        else:
-            results['risk_factors'].append(f"Edited with: {software}")
-        
-        results['score'] = min(score, 1.0)
-        return results
-    
-    async def _check_c2pa(self, file_path: Path) -> Dict[str, Any]:
-        """Check Content Authenticity Initiative manifest"""
-        try:
-            # Try to use c2pa-python if available
-            from c2pa import Reader
-            reader = Reader.from_file(str(file_path))
-            manifest = reader.get_active_manifest()
-            
-            return {
-                'exists': True,
-                'valid': True,
-                'claim_generator': manifest.claim_generator,
-                'title': manifest.title,
-                'format': manifest.format,
-                'ingredients': len(manifest.ingredients) if hasattr(manifest, 'ingredients') else 0
-            }
-        except ImportError:
-            # Fallback: check for C2PA box in file
-            return await self._check_c2pa_manual(file_path)
-        except Exception as e:
-            return {'exists': False, 'valid': False, 'error': str(e)}
-    
-    async def _check_c2pa_manual(self, file_path: Path) -> Dict[str, Any]:
-        """Manual C2PA box detection"""
-        with open(file_path, 'rb') as f:
-            header = f.read(5000)  # Check first 5KB
-        
-        # Look for C2PA box signatures
-        c2pa_signatures = [b'c2pa', b'C2PA', b'caBX']
-        found = any(sig in header for sig in c2pa_signatures)
-        
-        return {
-            'exists': found,
-            'valid': None,  # Cannot validate without full SDK
-            'method': 'manual_scan'
-        }
-    
-    async def _extract_exif(self, file_path: Path) -> Dict[str, Any]:
-        """Extract EXIF data using ExifTool"""
-        try:
-            result = subprocess.run(
-                ['exiftool', '-json', '-a', '-u', str(file_path)],
-                capture_output=True, text=True, timeout=30
+            data = source
+            path = None
+
+        image = open_image(data)
+        pillow_exif = _exif_from_pillow(image)
+        exiftool = _exiftool_json(path) if path is not None else {}
+        png_text = extract_png_text(image) if (image.format or "").upper() == "PNG" else {}
+
+        software = (
+            exiftool.get("Software")
+            or pillow_exif.get("Software")
+            or png_text.get("Software")
+            or image.info.get("Software")
+        )
+        make = exiftool.get("Make") or pillow_exif.get("Make")
+        model = exiftool.get("Model") or pillow_exif.get("Model")
+        digital_source = (
+            exiftool.get("DigitalSourceType")
+            or exiftool.get("Digital Source Type")
+            or pillow_exif.get("DigitalSourceType")
+        )
+
+        extra_texts = []
+        for key in ("Comment", "UserComment", "ImageDescription", "XPComment", "Parameters"):
+            value = exiftool.get(key) or pillow_exif.get(key) or png_text.get(key)
+            if value:
+                extra_texts.append(str(value))
+
+        ai_signals = collect_ai_disclosure_signals(
+            data=data,
+            image=image,
+            software=str(software) if software else None,
+            extra_texts=extra_texts,
+            digital_source_types=[str(digital_source)] if digital_source else [],
+        )
+
+        edited = is_editing_software(str(software) if software else None)
+        metadata_stripped = not any([make, model, software, pillow_exif, png_text, digital_source])
+        # Completeness only. Editing software never increases this value.
+        completeness = 0.3 if (make and model) else 0.0
+
+        findings = []
+        if edited:
+            findings.append(
+                f"Editing software is recorded in metadata ({software}). "
+                "This does not prove the image is authentic."
             )
-            
-            if result.returncode != 0:
-                return {'error': result.stderr}
-            
-            data = json.loads(result.stdout)[0]
-            
-            return {
-                'make': data.get('Make'),
-                'model': data.get('Model'),
-                'software': data.get('Software'),
-                'datetime': data.get('DateTimeOriginal'),
-                'gps': {
-                    'lat': data.get('GPSLatitude'),
-                    'lon': data.get('GPSLongitude')
-                } if 'GPSLatitude' in data else None,
-                'dimensions': {
-                    'width': data.get('ImageWidth'),
-                    'height': data.get('ImageHeight')
-                }
-            }
-        except Exception as e:
-            return {'error': str(e)}
-    
-    async def _forensic_metadata(self, file_path: Path) -> Dict[str, Any]:
-        """Check for forensic metadata inconsistencies"""
-        # Check for multiple JPEG qualities (suggesting re-compression)
-        # Check for thumbnail mismatches
-        # Check for ICC profile consistency
+        if make and model:
+            findings.append(f"Camera make/model present: {make} {model}")
+        elif metadata_stripped:
+            findings.append("Camera and software metadata are missing or stripped")
+        findings.extend(ai_signals["reasons"])
+
         return {
-            'multiple_qualities': False,  # Implement JPEG quality analysis
-            'thumbnail_mismatch': False,
-            'icc_consistent': True
+            "exif": {
+                "make": make,
+                "model": model,
+                "software": software,
+                "datetime": exiftool.get("DateTimeOriginal") or pillow_exif.get("DateTimeOriginal"),
+                "digital_source_type": digital_source,
+            },
+            "png_text": png_text,
+            "editing_software": edited,
+            "metadata_stripped": metadata_stripped,
+            "ai_disclosure": ai_signals,
+            "findings": findings,
+            "exiftool_available": bool(exiftool) or shutil.which("exiftool") is not None,
+            # Kept for API compatibility. This is a completeness score, not authenticity.
+            "score": completeness,
         }
