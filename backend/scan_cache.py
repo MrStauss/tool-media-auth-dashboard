@@ -26,8 +26,11 @@ def _utcnow() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def compute_hashes(data: bytes) -> Dict[str, str]:
-    return {"sha256": sha256_hex(data), "phash": dhash_hex(data)}
+def compute_hashes(data: bytes, *, perceptual: bool = True) -> Dict[str, str]:
+    digest = sha256_hex(data)
+    if not perceptual:
+        return {"sha256": digest, "phash": digest[:16]}
+    return {"sha256": digest, "phash": dhash_hex(data)}
 
 
 def cache_metadata(
@@ -92,10 +95,10 @@ def _sanitize_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
     return cleaned
 
 
-def lookup(data: bytes) -> Optional[Dict[str, Any]]:
+def lookup(data: bytes, *, perceptual: bool = True) -> Optional[Dict[str, Any]]:
     if not scan_cache_enabled():
         return None
-    hashes = compute_hashes(data)
+    hashes = compute_hashes(data, perceptual=perceptual)
     path = scan_cache_db_path()
     with _LOCK:
         conn = _connect(path)
@@ -114,6 +117,9 @@ def lookup(data: bytes) -> Optional[Dict[str, Any]]:
                 cached_at=row["cached_at"],
             )
             return payload
+
+        if not perceptual:
+            return None
 
         max_distance = phash_max_distance()
         best = None
@@ -139,8 +145,8 @@ def lookup(data: bytes) -> Optional[Dict[str, Any]]:
         return payload
 
 
-def store(data: bytes, payload: Dict[str, Any]) -> Dict[str, Any]:
-    hashes = compute_hashes(data)
+def store(data: bytes, payload: Dict[str, Any], *, perceptual: bool = True) -> Dict[str, Any]:
+    hashes = compute_hashes(data, perceptual=perceptual)
     cached_at = _utcnow()
     metadata = cache_metadata(
         hit=False,

@@ -39,7 +39,8 @@ def test_provider_selection_auto_prefers_onnx_then_hf(monkeypatch):
     monkeypatch.delenv("DETECTOR_MODEL_PATH", raising=False)
     assert resolve_provider(model_path="", token="") == "disabled"
     assert resolve_provider(model_path="", token="hf_test") == "huggingface"
-    assert resolve_provider(model_path="/tmp/model.onnx", token="hf_test") == "onnx"
+    assert resolve_provider(model_path="/tmp/model.onnx", token="hf_test") == "all"
+    assert resolve_provider(provider="all", model_path="/tmp/model.onnx", token="hf_test") == "all"
     assert resolve_provider(provider="disabled", model_path="/tmp/model.onnx", token="hf_test") == "disabled"
     assert resolve_provider(provider="huggingface", model_path="", token="") == "huggingface"
     assert resolve_provider(provider="onnx", model_path="", token="hf_test") == "onnx"

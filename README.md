@@ -1,6 +1,6 @@
 # tool-media-auth-dashboard
 
-> Personal AI/media authenticity checker: drop, paste, or photograph an image and get an honest four-state verdict from provenance, metadata, forensic checks, an optional ML detector, and a local hash cache.
+> Personal smartphone-first media verification workbench: check photos, videos, pastes, and direct links, then review history without storing raw media.
 
 ## Overview
 
@@ -68,9 +68,11 @@ This project is not being published as a public service. If you later host it fo
 
 | Variable | Where | Purpose |
 |---|---|---|
-| `DETECTOR_PROVIDER` | backend | `auto` (default), `onnx`, `huggingface`, or `disabled` |
+| `DETECTOR_PROVIDER` | backend | `auto` (default), `onnx`, `huggingface`, `all`, or `disabled` |
 | `HF_API_TOKEN` | backend | Hugging Face token; enables the Inference API adapter |
 | `HF_DETECTOR_MODEL` | backend | Public AI-vs-human classification model id |
+| `HF_DETECTOR_MODELS` | backend | Optional comma-separated model ids for side-by-side comparison |
+| `MAX_VIDEO_SIZE_MB` | backend | Video upload cap (default `50`) |
 | `HF_INFERENCE_URL` | backend | Inference base URL (default Hugging Face router) |
 | `HF_INFERENCE_TIMEOUT` | backend | Seconds before a remote detector request fails closed |
 | `DETECTOR_MODEL_PATH` | backend | Local `.onnx` file for the optional CPU adapter |
@@ -90,9 +92,11 @@ See `backend/.env.example` and `.env.example`. Never commit real tokens.
 ```
 ├── backend/
 │   ├── main.py                 # FastAPI app: /analyze, /scans/{id}, webhooks
-│   ├── pipeline.py             # In-memory provenance, metadata, ELA, detector, cache
+│   ├── pipeline.py             # Image/video provenance, metadata, ELA, detector, cache
 │   ├── verdict.py              # Honest four-state verdict engine
 │   ├── scan_cache.py           # SHA-256 + perceptual hash SQLite cache
+│   ├── scan_store.py           # Persistent scan history without raw media
+│   ├── url_fetch.py            # SSRF-safe POST /analyze-url downloads
 │   ├── analyzers/detectors/    # Hugging Face, ONNX, and honest fallback providers
 │   └── tests/
 ├── src/

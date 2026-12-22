@@ -14,14 +14,22 @@ import {
 import { useMemo, useState, type ReactNode } from 'react';
 import { buildEvidenceReport, buildPlainTextSummary, presentVerdict } from '../lib/verdict';
 import type { AnalysisResponse } from '../services/api';
-import { cacheBadgeLabel, detectorEnableHint, evidenceBullets } from '../services/api';
+import {
+  cacheBadgeLabel,
+  detectorEnableHint,
+  evidenceBullets,
+  externalVerifyLinks,
+  modelResults,
+} from '../services/api';
 
 interface AnalysisResultsProps {
   result: AnalysisResponse;
-  previewUrl: string;
+  previewUrl?: string | null;
+  previewKind?: 'image' | 'video' | null;
   onReset: () => void;
   onRescanFresh?: () => void;
   rescanning?: boolean;
+  historyHint?: boolean;
 }
 
 const TONE_STYLES = {
@@ -61,9 +69,11 @@ function display(value: string | number | null | undefined, fallback = 'Not repo
 export function AnalysisResults({
   result,
   previewUrl,
+  previewKind,
   onReset,
   onRescanFresh,
   rescanning = false,
+  historyHint = false,
 }: AnalysisResultsProps) {
   const presentation = presentVerdict(result.verdict);
   const tone = TONE_STYLES[presentation.tone];
@@ -90,6 +100,13 @@ export function AnalysisResults({
         : typeof forensic?.ai_probability === 'number'
           ? forensic.ai_probability
           : null;
+  const models = modelResults(result);
+  const video = result.video || result.details?.video;
+  const sourceUrl = result.source_url || result.details?.source_url;
+  const externalLinks = externalVerifyLinks(sourceUrl);
+  const highlightExternal =
+    result.verdict === 'Unverified / Inconclusive' || result.verdict === 'Suspicious / Likely AI';
+  const isVideo = (previewKind || result.media_type) === 'video';
 
   async function copySummary() {
     try {
@@ -151,7 +168,7 @@ export function AnalysisResults({
         <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5">
           <div className="mb-3 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <h3 className="font-semibold text-slate-900">
-              {showHeatmap ? 'ELA heatmap' : 'Uploaded image'}
+              {showHeatmap ? 'ELA heatmap' : isVideo ? 'Uploaded video' : 'Uploaded image'}
             </h3>
             <button
               type="button"
@@ -160,19 +177,39 @@ export function AnalysisResults({
               className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-slate-300 px-3 py-2 text-sm font-medium text-slate-800 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {showHeatmap ? <ImageIcon className="h-4 w-4" /> : <Layers className="h-4 w-4" />}
-              {showHeatmap ? 'Show original' : 'Show ELA heatmap'}
+              {showHeatmap ? 'Show original' : isVideo ? 'Show frame heatmap' : 'Show ELA heatmap'}
             </button>
           </div>
           <div className="overflow-hidden rounded-xl bg-slate-950">
-            <img
-              src={showHeatmap && heatmap ? heatmap : previewUrl}
-              alt={showHeatmap ? 'Error Level Analysis heatmap' : 'Uploaded image preview'}
-              className="mx-auto max-h-[28rem] w-full object-contain"
-            />
+            {showHeatmap && heatmap ? (
+              <img
+                src={heatmap}
+                alt="Error Level Analysis heatmap"
+                className="mx-auto max-h-[28rem] w-full object-contain"
+              />
+            ) : previewUrl && isVideo ? (
+              <video src={previewUrl} controls className="mx-auto max-h-[28rem] w-full" />
+            ) : previewUrl ? (
+              <img
+                src={previewUrl}
+                alt="Uploaded image preview"
+                className="mx-auto max-h-[28rem] w-full object-contain"
+              />
+            ) : heatmap ? (
+              <img
+                src={heatmap}
+                alt="Stored ELA heatmap"
+                className="mx-auto max-h-[28rem] w-full object-contain"
+              />
+            ) : (
+              <p className="p-6 text-sm text-slate-300">
+                Original media is not stored. This review shows the saved verdict and evidence only.
+              </p>
+            )}
           </div>
           <p className="mt-3 text-xs sm:text-sm leading-relaxed text-slate-600">
             ELA is a probabilistic visual aid, not proof. Bright regions can appear after ordinary
-            re-saving, screenshots, or compression, and a quiet heatmap does not prove an image is
+            re-saving, screenshots, or compression, and a quiet heatmap does not prove media is
             authentic.
           </p>
           {!heatmap ? (
@@ -227,8 +264,74 @@ export function AnalysisResults({
           className="inline-flex min-h-12 items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-3 text-sm font-medium text-white hover:bg-slate-800"
         >
           <RotateCcw className="h-4 w-4" />
-          Check another image
+          Check another file
         </button>
+      </div>
+
+      {historyHint ? (
+        <p className="text-sm text-slate-600">
+          Re-scan by uploading or pasting the original file again. History does not keep the raw media.
+        </p>
+      ) : null}
+
+      {models.length > 0 ? (
+        <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5">
+          <h3 className="font-semibold text-slate-900">Detector models</h3>
+          <p className="mt-1 text-sm text-slate-600">
+            Each model is shown separately so agreement and disagreement stay visible.
+          </p>
+          <div className="mt-4 grid gap-3 sm:grid-cols-2">
+            {models.map((model) => (
+              <div key={`${model.provider}-${model.model_name}`} className="rounded-xl border border-slate-200 p-3">
+                <p className="text-sm font-medium text-slate-900">
+                  {model.model_name || (model.available ? 'Configured model' : 'No detector configured')}
+                </p>
+                <p className="text-xs text-slate-500">{model.provider || 'unknown provider'}</p>
+                <p className="mt-2 text-sm text-slate-700">
+                  {model.available && typeof model.ai_probability === 'number'
+                    ? `AI probability ${model.ai_probability.toFixed(2)} · ${model.confidence_band || 'unbanded'}`
+                    : model.error || 'Unavailable'}
+                </p>
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : null}
+
+      {video ? (
+        <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5">
+          <h3 className="font-semibold text-slate-900">Video frame summary</h3>
+          <p className="mt-2 text-sm text-slate-700">
+            Sampled {video.frames_sampled ?? 0} frame(s). Highest AI probability{' '}
+            {typeof video.highest_ai_probability === 'number' ? video.highest_ai_probability.toFixed(2) : 'n/a'};
+            median {typeof video.median_ai_probability === 'number' ? video.median_ai_probability.toFixed(2) : 'n/a'}.
+          </p>
+          {video.decode_error ? <p className="mt-2 text-sm text-amber-800">{video.decode_error}</p> : null}
+        </div>
+      ) : null}
+
+      <div
+        className={`rounded-2xl border p-4 sm:p-5 ${
+          highlightExternal ? 'border-amber-300 bg-amber-50' : 'border-slate-200 bg-white'
+        }`}
+      >
+        <h3 className="font-semibold text-slate-900">Verify further externally</h3>
+        <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+          {externalLinks.map((link) => (
+            <a
+              key={link.label}
+              href={link.href}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex min-h-12 items-center justify-center rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-800"
+            >
+              {link.label}
+            </a>
+          ))}
+        </div>
+        <p className="mt-3 text-xs sm:text-sm text-slate-600">
+          External services receive any file or URL you choose to upload or open there.
+        </p>
       </div>
 
       <div className="rounded-2xl border border-slate-200 bg-white">

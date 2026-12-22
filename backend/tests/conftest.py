@@ -92,12 +92,15 @@ def _reload_app(monkeypatch, upload_dir: Path, cache_db: Path, max_upload_bytes:
     monkeypatch.setenv("DETECTOR_PROVIDER", "auto")
     monkeypatch.delenv("HF_API_TOKEN", raising=False)
     monkeypatch.delenv("HF_TOKEN", raising=False)
+    monkeypatch.delenv("HF_DETECTOR_MODELS", raising=False)
     monkeypatch.delenv("DETECTOR_MODEL_PATH", raising=False)
+    monkeypatch.setenv("MAX_VIDEO_SIZE_MB", "50")
 
     import importlib
     import config
     import upload_safety
     import scan_cache
+    import scan_store
     import pipeline
     import main
 
@@ -105,9 +108,9 @@ def _reload_app(monkeypatch, upload_dir: Path, cache_db: Path, max_upload_bytes:
     importlib.reload(config)
     importlib.reload(upload_safety)
     importlib.reload(scan_cache)
+    importlib.reload(scan_store)
     importlib.reload(pipeline)
     importlib.reload(main)
-    main.analysis_db.clear()
     return main
 
 

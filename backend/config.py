@@ -20,6 +20,13 @@ ALLOWED_IMAGE_MIME_TYPES = {
     "image/gif",
     "image/tiff",
 }
+ALLOWED_VIDEO_MIME_TYPES = {
+    "video/mp4",
+    "video/quicktime",
+    "video/webm",
+    "video/x-m4v",
+    "video/m4v",
+}
 
 TWILIO_ACCOUNT_SID = os.getenv("TWILIO_ACCOUNT_SID")
 TWILIO_AUTH_TOKEN = os.getenv("TWILIO_AUTH_TOKEN")
@@ -36,7 +43,7 @@ DETECTOR_COMBINED_THRESHOLD = float(os.getenv("DETECTOR_COMBINED_THRESHOLD", "0.
 DETECTOR_DISCLAIMER = "Probabilistic — verify source"
 DEFAULT_HF_DETECTOR_MODEL = "Ateeqq/ai-vs-human-image-detector"
 DEFAULT_HF_INFERENCE_URL = "https://router.huggingface.co/hf-inference/models"
-VALID_DETECTOR_PROVIDERS = {"auto", "onnx", "huggingface", "disabled"}
+VALID_DETECTOR_PROVIDERS = {"auto", "onnx", "huggingface", "disabled", "all"}
 
 
 def _env(name: str, default: str = "") -> str:
@@ -58,6 +65,15 @@ def hf_api_token() -> str:
 
 def hf_detector_model() -> str:
     return _env("HF_DETECTOR_MODEL", DEFAULT_HF_DETECTOR_MODEL) or DEFAULT_HF_DETECTOR_MODEL
+
+
+def hf_detector_models() -> list[str]:
+    raw = _env("HF_DETECTOR_MODELS")
+    if raw:
+        models = [item.strip() for item in raw.split(",") if item.strip()]
+        if models:
+            return list(dict.fromkeys(models))
+    return [hf_detector_model()]
 
 
 def hf_inference_url() -> str:
@@ -103,6 +119,34 @@ def phash_max_distance() -> int:
 
 def scan_cache_enabled() -> bool:
     return _env("SCAN_CACHE_ENABLED", "true").lower() not in {"0", "false", "no", "off"}
+
+
+def max_video_bytes() -> int:
+    raw = _env("MAX_VIDEO_SIZE_MB", "50") or "50"
+    try:
+        megabytes = float(raw)
+    except ValueError:
+        megabytes = 50.0
+    return max(1, int(megabytes * 1024 * 1024))
+
+
+def url_fetch_timeout() -> float:
+    try:
+        return float(_env("URL_FETCH_TIMEOUT", "15") or "15")
+    except ValueError:
+        return 15.0
+
+
+def url_fetch_max_bytes() -> int:
+    return max(max_video_bytes(), int(os.getenv("MAX_UPLOAD_BYTES", str(10 * 1024 * 1024))))
+
+
+def video_frame_samples() -> int:
+    try:
+        value = int(_env("VIDEO_FRAME_SAMPLES", "5") or "5")
+    except ValueError:
+        return 5
+    return min(8, max(1, value))
 
 
 # Backwards-compatible module attribute used by older imports.
