@@ -1,88 +1,141 @@
-import { Shield, Activity, FileSearch } from 'lucide-react';
-import { DetailedPhaseFlow } from './components/DetailedPhaseFlow';
-import { RecentScans } from './components/RecentScans';
-import { DeepfakeTrends } from './components/DeepfakeTrends';
-import { VerdictCard } from './components/VerdictCard';
+import { Shield } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { AnalysisResults } from '../components/AnalysisResults';
+import { Dropzone } from '../components/Dropzone';
+import { ApiError, uploadMedia, waitForScan, type AnalysisResponse } from '../services/api';
+
+type ViewState = 'idle' | 'analyzing' | 'done' | 'error';
 
 export default function App() {
+  const [view, setView] = useState<ViewState>('idle');
+  const [error, setError] = useState<string | null>(null);
+  const [statusText, setStatusText] = useState('Analyzing image…');
+  const [result, setResult] = useState<AnalysisResponse | null>(null);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
+    };
+  }, [previewUrl]);
+
+  function reset() {
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    setPreviewUrl(null);
+    setResult(null);
+    setError(null);
+    setView('idle');
+    setStatusText('Analyzing image…');
+  }
+
+  async function handleFile(file: File) {
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    const nextPreview = URL.createObjectURL(file);
+    setPreviewUrl(nextPreview);
+    setResult(null);
+    setError(null);
+    setView('analyzing');
+    setStatusText('Uploading and analyzing…');
+
+    try {
+      const uploaded = await uploadMedia(file);
+      const finished = await waitForScan(uploaded, (update) => {
+        if (update.status === 'processing') {
+          setStatusText('Analysis is still running…');
+        }
+      });
+      if (finished.status === 'failed') {
+        throw new ApiError(
+          finished.details?.error || 'Analysis failed before a verdict could be produced.',
+        );
+      }
+      setResult(finished);
+      setView('done');
+    } catch (caught) {
+      const message =
+        caught instanceof ApiError
+          ? caught.message
+          : 'Something went wrong while checking this image.';
+      setError(message);
+      setView('error');
+    }
+  }
+
   return (
-    <div className="min-h-screen bg-gray-50">
-      {/* Header */}
-      <header className="bg-white border-b border-gray-200">
-        <div className="max-w-7xl mx-auto px-6 py-4">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 bg-gradient-to-br from-purple-600 to-blue-600 rounded-lg flex items-center justify-center">
-                <Shield className="w-6 h-6 text-white" />
-              </div>
-              <div>
-                <h1 className="text-xl font-bold text-gray-900">MediaAuth Dashboard</h1>
-                <p className="text-sm text-gray-600">Real-time media authentication monitoring</p>
-              </div>
-            </div>
-            <div className="flex items-center gap-4">
-              <div className="flex items-center gap-2 bg-green-100 px-3 py-2 rounded-lg">
-                <div className="w-2 h-2 bg-green-500 rounded-full animate-pulse"></div>
-                <span className="text-sm font-medium text-green-700">System Online</span>
-              </div>
-              <button className="px-4 py-2 bg-purple-600 text-white rounded-lg hover:bg-purple-700 transition-colors">
-                New Scan
-              </button>
-            </div>
+    <div className="min-h-screen bg-slate-50 text-slate-900">
+      <header className="border-b border-slate-200 bg-white">
+        <div className="mx-auto flex max-w-5xl items-center gap-3 px-4 py-4 sm:px-6">
+          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-slate-900 text-white">
+            <Shield className="h-5 w-5" />
+          </div>
+          <div>
+            <h1 className="text-lg font-semibold sm:text-xl">MediaAuth</h1>
+            <p className="text-sm text-slate-600">Public AI and media authenticity checker</p>
           </div>
         </div>
       </header>
 
-      {/* Main Content */}
-      <main className="max-w-7xl mx-auto px-6 py-8 space-y-8">
-        {/* Quick Stats */}
-        <div className="grid grid-cols-3 gap-6">
-          <div className="bg-gradient-to-br from-blue-500 to-blue-600 rounded-lg p-6 text-white">
-            <div className="flex items-center gap-3 mb-2">
-              <FileSearch className="w-6 h-6 opacity-80" />
-              <p className="text-sm font-medium opacity-90">Scans This Week</p>
+      <main className="mx-auto flex max-w-5xl flex-col gap-6 px-4 py-6 sm:px-6 sm:py-8">
+        <section className="space-y-2">
+          <h2 className="text-2xl font-semibold tracking-tight sm:text-3xl">
+            Check an image without creating an account
+          </h2>
+          <p className="max-w-3xl text-sm leading-relaxed text-slate-600 sm:text-base">
+            Results use four honest labels: Verified Origin, AI-Generated (Disclosed),
+            Suspicious / Likely AI, and Unverified / Inconclusive. Unknown images are never
+            labeled authentic.
+          </p>
+        </section>
+
+        {view !== 'done' ? (
+          <Dropzone
+            disabled={view === 'analyzing'}
+            onFile={handleFile}
+            onReject={(message) => {
+              setError(message);
+              setView('error');
+            }}
+          />
+        ) : null}
+
+        {view === 'analyzing' ? (
+          <div className="rounded-2xl border border-slate-200 bg-white p-5">
+            <div className="flex items-center gap-3">
+              <div className="h-5 w-5 animate-spin rounded-full border-2 border-slate-300 border-t-slate-900" />
+              <p className="text-sm sm:text-base">{statusText}</p>
             </div>
-            <p className="text-4xl font-bold">1,247</p>
-            <p className="text-sm opacity-80 mt-2">↑ 18% from last week</p>
+            {previewUrl ? (
+              <img
+                src={previewUrl}
+                alt="Selected image preview"
+                className="mt-4 max-h-64 w-full rounded-xl object-contain bg-slate-100"
+              />
+            ) : null}
           </div>
+        ) : null}
 
-          <div className="bg-gradient-to-br from-red-500 to-red-600 rounded-lg p-6 text-white">
-            <div className="flex items-center gap-3 mb-2">
-              <Activity className="w-6 h-6 opacity-80" />
-              <p className="text-sm font-medium opacity-90">Deepfake Rate</p>
-            </div>
-            <p className="text-4xl font-bold">13.2%</p>
-            <p className="text-sm opacity-80 mt-2">↓ 2.1% from last week</p>
+        {view === 'error' && error ? (
+          <div className="rounded-2xl border border-red-200 bg-red-50 p-5">
+            <p className="font-medium text-red-800">Could not check this image</p>
+            <p className="mt-2 text-sm text-red-700">{error}</p>
+            <button
+              type="button"
+              onClick={reset}
+              className="mt-4 inline-flex min-h-11 items-center rounded-xl bg-slate-900 px-4 py-2 text-sm font-medium text-white"
+            >
+              Try another image
+            </button>
           </div>
+        ) : null}
 
-          <div className="bg-gradient-to-br from-green-500 to-green-600 rounded-lg p-6 text-white">
-            <div className="flex items-center gap-3 mb-2">
-              <Shield className="w-6 h-6 opacity-80" />
-              <p className="text-sm font-medium opacity-90">C2PA Detection Rate</p>
-            </div>
-            <p className="text-4xl font-bold">68%</p>
-            <p className="text-sm opacity-80 mt-2">↑ 5% from last week</p>
-          </div>
-        </div>
+        {view === 'done' && result && previewUrl ? (
+          <AnalysisResults result={result} previewUrl={previewUrl} onReset={reset} />
+        ) : null}
 
-        {/* Logic Flow Diagram */}
-        <DetailedPhaseFlow />
-
-        {/* Charts and Analytics */}
-        <DeepfakeTrends />
-
-        {/* Recent Scans */}
-        <RecentScans />
-
-        {/* Verdict Card Examples */}
-        <div className="bg-white rounded-lg border border-gray-200 p-6">
-          <h3 className="text-lg font-semibold mb-6">Sample Verdict Cards</h3>
-          <div className="grid grid-cols-3 gap-6">
-            <VerdictCard type="authentic" />
-            <VerdictCard type="deepfake" />
-            <VerdictCard type="suspicious" />
-          </div>
-        </div>
+        <footer className="pb-8 text-xs leading-relaxed text-slate-500 sm:text-sm">
+          Detection is probabilistic and can be wrong. Do not treat a label as the sole basis for
+          decisions about a person or a news image. Copyright 2026. All rights reserved.
+        </footer>
       </main>
     </div>
   );

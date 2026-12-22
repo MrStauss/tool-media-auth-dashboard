@@ -16,8 +16,11 @@ def test_analyze_stripped_jpeg(client):
     assert payload["verdict"].lower() != "authentic"
     assert payload["filename"] == "stripped.jpg"
     assert payload["evidence"]
+    heatmap = (payload.get("details") or {}).get("heatmap_base64")
+    assert isinstance(heatmap, str) and heatmap.startswith("data:image/png;base64,")
     scan = client.get(f"/scans/{payload['id']}")
     assert scan.status_code == 200
+    assert (scan.json().get("details") or {}).get("heatmap_base64") == heatmap
     alias = client.get(f"/result/{payload['id']}")
     assert alias.status_code == 200
     assert alias.json()["verdict"] == UNVERIFIED
