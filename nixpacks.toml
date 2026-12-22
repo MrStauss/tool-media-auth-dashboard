@@ -1,0 +1,3 @@
+# Railway/Nixpacks system libraries for the backend analyzer.
+[phases.setup]
+aptPkgs = ["libmagic1", "libimage-exiftool-perl"]
