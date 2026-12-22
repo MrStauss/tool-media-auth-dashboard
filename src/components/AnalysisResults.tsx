@@ -14,12 +14,14 @@ import {
 import { useMemo, useState, type ReactNode } from 'react';
 import { buildEvidenceReport, buildPlainTextSummary, presentVerdict } from '../lib/verdict';
 import type { AnalysisResponse } from '../services/api';
-import { evidenceBullets } from '../services/api';
+import { cacheBadgeLabel, detectorEnableHint, evidenceBullets } from '../services/api';
 
 interface AnalysisResultsProps {
   result: AnalysisResponse;
   previewUrl: string;
   onReset: () => void;
+  onRescanFresh?: () => void;
+  rescanning?: boolean;
 }
 
 const TONE_STYLES = {
@@ -56,7 +58,13 @@ function display(value: string | number | null | undefined, fallback = 'Not repo
   return String(value);
 }
 
-export function AnalysisResults({ result, previewUrl, onReset }: AnalysisResultsProps) {
+export function AnalysisResults({
+  result,
+  previewUrl,
+  onReset,
+  onRescanFresh,
+  rescanning = false,
+}: AnalysisResultsProps) {
   const presentation = presentVerdict(result.verdict);
   const tone = TONE_STYLES[presentation.tone];
   const Icon = tone.icon;
@@ -72,6 +80,16 @@ export function AnalysisResults({ result, previewUrl, onReset }: AnalysisResults
   const forensic = result.details?.forensic;
   const disclosure = result.details?.ai_disclosure;
   const detector = result.details?.detector;
+  const cache = result.cache || result.details?.cache;
+  const cacheLabel = cacheBadgeLabel(cache);
+  const aiProbability =
+    typeof detector?.ai_probability === 'number'
+      ? detector.ai_probability
+      : typeof detector?.fake_probability === 'number'
+        ? detector.fake_probability
+        : typeof forensic?.ai_probability === 'number'
+          ? forensic.ai_probability
+          : null;
 
   async function copySummary() {
     try {
@@ -120,6 +138,11 @@ export function AnalysisResults({ result, previewUrl, onReset }: AnalysisResults
             <p className="font-medium text-slate-800 break-words">{result.filename}</p>
             <p className="break-words">Scan {result.id}</p>
             <p>Confidence: {result.confidence}</p>
+            {cacheLabel ? (
+              <p className="mt-2 inline-flex rounded-full bg-slate-800 px-3 py-1 text-xs font-semibold text-white">
+                {cacheLabel}
+              </p>
+            ) : null}
           </div>
         </div>
       </div>
@@ -187,6 +210,17 @@ export function AnalysisResults({ result, previewUrl, onReset }: AnalysisResults
           <Download className="h-4 w-4" />
           Download JSON report
         </button>
+        {cacheLabel && onRescanFresh ? (
+          <button
+            type="button"
+            onClick={onRescanFresh}
+            disabled={rescanning}
+            className="inline-flex min-h-12 items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm font-medium text-slate-800 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            <RotateCcw className="h-4 w-4" />
+            {rescanning ? 'Re-scanning…' : 'Re-scan fresh'}
+          </button>
+        ) : null}
         <button
           type="button"
           onClick={onReset}
@@ -263,10 +297,65 @@ export function AnalysisResults({ result, previewUrl, onReset }: AnalysisResults
                 value={yesNo(forensic?.detector_available ?? detector?.available)}
               />
               <DetailRow
-                label="Detector status"
-                value={display(forensic?.detector_reason || detector?.reason)}
+                label="Detector provider"
+                value={display(detector?.provider || forensic?.detector_provider, 'Not configured')}
               />
+              <DetailRow
+                label="Model"
+                value={display(detector?.model_name || forensic?.detector_model, 'None')}
+              />
+              <DetailRow
+                label="AI probability"
+                value={aiProbability === null ? 'No score' : aiProbability.toFixed(2)}
+              />
+              <DetailRow
+                label="Confidence band"
+                value={display(detector?.confidence_band || forensic?.confidence_band, 'Not scored')}
+              />
+              <DetailRow
+                label="Detector disclaimer"
+                value={display(
+                  detector?.disclaimer || forensic?.disclaimer,
+                  'Probabilistic — verify source',
+                )}
+              />
+              <DetailRow
+                label="Detector status"
+                value={
+                  detector?.available ?? forensic?.detector_available
+                    ? 'Available'
+                    : 'Unavailable'
+                }
+              />
+              {!(detector?.available ?? forensic?.detector_available) ? (
+                <p className="text-slate-600">{detectorEnableHint(detector)}</p>
+              ) : (
+                <p className="text-slate-600">
+                  Detector scores are probabilistic and can be wrong. A valid C2PA capture
+                  signature or disclosed AI metadata still takes precedence.
+                </p>
+              )}
             </DetailBlock>
+
+            {cache ? (
+              <DetailBlock title="Local scan cache">
+                <DetailRow label="Served from cache" value={yesNo(cache.hit)} />
+                <DetailRow label="Match type" value={display(cache.match_type, 'Fresh scan')} />
+                <DetailRow
+                  label="Hamming distance"
+                  value={
+                    typeof cache.hamming_distance === 'number'
+                      ? String(cache.hamming_distance)
+                      : 'Not reported'
+                  }
+                />
+                <DetailRow label="SHA-256" value={display(cache.sha256)} />
+                <DetailRow label="Perceptual hash" value={display(cache.phash)} />
+                <p className="text-slate-600">
+                  The cache stores hashes and verdict metadata only. Raw uploaded images are not kept.
+                </p>
+              </DetailBlock>
+            ) : null}
           </div>
         ) : null}
       </div>
@@ -285,9 +374,9 @@ function DetailBlock({ title, children }: { title: string; children: ReactNode }
 
 function DetailRow({ label, value }: { label: string; value: string }) {
   return (
-    <div className="flex flex-col gap-0.5 sm:flex-row sm:justify-between sm:gap-4">
-      <span className="text-slate-500">{label}</span>
-      <span className="break-words sm:text-right">{value}</span>
+    <div className="flex flex-col gap-0.5 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
+      <span className="shrink-0 text-slate-500">{label}</span>
+      <span className="min-w-0 break-all sm:max-w-[70%] sm:text-right">{value}</span>
     </div>
   );
 }

@@ -4,11 +4,10 @@ import json
 import os
 import uuid
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import uvicorn
-from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
@@ -18,20 +17,17 @@ from config import (
     TWILIO_AUTH_TOKEN,
     TWILIO_CONTENT_SID,
     TWILIO_WHATSAPP_NUMBER,
-    UPLOAD_DIR,
     cors_allow_credentials,
     cors_origins,
 )
 from integrations.whatsapp import WhatsAppIntegration
-from pipeline import analyze_bytes
+from pipeline import analyze_with_cache
 from upload_safety import read_upload_bytes, sanitize_filename, validate_image_bytes
-
-UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
 app = FastAPI(
     title="Media Authentication API",
-    description="Phase 1 backend: honest provenance, metadata, and forensic checks",
-    version="2.0.0",
+    description="Personal media checker: provenance, metadata, forensics, optional ML detector, and local hash cache",
+    version="2.1.0",
 )
 
 _origins = cors_origins()
@@ -57,6 +53,7 @@ class AnalysisResult(BaseModel):
     created_at: str
     evidence: List[str] = Field(default_factory=list)
     mime_type: Optional[str] = None
+    cache: Optional[Dict[str, Any]] = None
 
 
 analysis_db: Dict[str, AnalysisResult] = {}
@@ -66,6 +63,14 @@ def _utcnow() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _truthy(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return False
+    return str(value).strip().lower() in {"1", "true", "yes", "on"}
+
+
 def _store_result(analysis_id: str, filename: str, payload: Dict[str, Any]) -> AnalysisResult:
     details = dict(payload.get("details") or {})
     details["evidence"] = payload.get("evidence") or []
@@ -73,6 +78,7 @@ def _store_result(analysis_id: str, filename: str, payload: Dict[str, Any]) -> A
     details["c2pa_raw"] = payload.get("c2pa")
     details["ela"] = payload.get("ela")
     details["detector"] = payload.get("detector")
+    details["cache"] = payload.get("cache")
     # Heatmap is stripped from the ELA summary; keep it on the stored scan so the
     # checker UI can toggle the probabilistic visual aid.
     details["heatmap_base64"] = payload.get("heatmap_base64")
@@ -89,44 +95,21 @@ def _store_result(analysis_id: str, filename: str, payload: Dict[str, Any]) -> A
         created_at=_utcnow(),
         evidence=payload.get("evidence") or [],
         mime_type=payload.get("mime_type"),
+        cache=payload.get("cache"),
     )
     analysis_db[analysis_id] = result
     return result
 
 
-async def run_saved_analysis(analysis_id: str, file_path: Path, filename: str) -> AnalysisResult:
-    try:
-        data = file_path.read_bytes()
-        payload = await analyze_bytes(data, filename=filename)
-        return _store_result(analysis_id, filename, payload)
-    except HTTPException:
-        raise
-    except Exception as exc:
-        failed = AnalysisResult(
-            id=analysis_id,
-            filename=filename,
-            status="failed",
-            trust_score=0.0,
-            verdict="Unverified / Inconclusive",
-            confidence="low",
-            metadata_score=0.0,
-            forensic_score=0.0,
-            details={"error": str(exc)},
-            created_at=_utcnow(),
-            evidence=["Analysis failed before a verdict could be produced."],
-        )
-        analysis_db[analysis_id] = failed
-        return failed
-    finally:
-        file_path.unlink(missing_ok=True)
-
-
-async def save_and_analyze(data: bytes, original_filename: str) -> AnalysisResult:
+async def save_and_analyze(
+    data: bytes,
+    original_filename: str,
+    *,
+    bypass_cache: bool = False,
+) -> AnalysisResult:
     validate_image_bytes(data)
     analysis_id = str(uuid.uuid4())[:12]
     safe_name = sanitize_filename(original_filename)
-    path = UPLOAD_DIR / f"{analysis_id}_{safe_name}"
-    path.write_bytes(data)
     pending = AnalysisResult(
         id=analysis_id,
         filename=safe_name,
@@ -140,7 +123,31 @@ async def save_and_analyze(data: bytes, original_filename: str) -> AnalysisResul
         created_at=_utcnow(),
     )
     analysis_db[analysis_id] = pending
-    return await run_saved_analysis(analysis_id, path, safe_name)
+    try:
+        payload = await analyze_with_cache(
+            data,
+            filename=safe_name,
+            bypass_cache=bypass_cache,
+        )
+        return _store_result(analysis_id, safe_name, payload)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        failed = AnalysisResult(
+            id=analysis_id,
+            filename=safe_name,
+            status="failed",
+            trust_score=0.0,
+            verdict="Unverified / Inconclusive",
+            confidence="low",
+            metadata_score=0.0,
+            forensic_score=0.0,
+            details={"error": str(exc)},
+            created_at=_utcnow(),
+            evidence=["Analysis failed before a verdict could be produced."],
+        )
+        analysis_db[analysis_id] = failed
+        return failed
 
 
 def _notify_twilio(to_number: str, result: AnalysisResult) -> None:
@@ -173,9 +180,18 @@ async def health() -> Dict[str, str]:
 
 
 @app.post("/analyze", response_model=AnalysisResult)
-async def analyze_media(file: UploadFile = File(...)):
+async def analyze_media(
+    file: UploadFile = File(...),
+    bypass_cache: bool = Query(False),
+    bypass_cache_form: Optional[str] = Form(None, alias="bypass_cache"),
+):
     data = await read_upload_bytes(file)
-    return await save_and_analyze(data, file.filename or "upload.bin")
+    force_fresh = _truthy(bypass_cache) or _truthy(bypass_cache_form)
+    return await save_and_analyze(
+        data,
+        file.filename or "upload.bin",
+        bypass_cache=force_fresh,
+    )
 
 
 @app.get("/scans/{scan_id}", response_model=AnalysisResult)

@@ -12,6 +12,8 @@ export default function App() {
   const [statusText, setStatusText] = useState('Analyzing image…');
   const [result, setResult] = useState<AnalysisResponse | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [currentFile, setCurrentFile] = useState<File | null>(null);
+  const [rescanning, setRescanning] = useState(false);
 
   useEffect(() => {
     return () => {
@@ -22,23 +24,27 @@ export default function App() {
   function reset() {
     if (previewUrl) URL.revokeObjectURL(previewUrl);
     setPreviewUrl(null);
+    setCurrentFile(null);
     setResult(null);
     setError(null);
+    setRescanning(false);
     setView('idle');
     setStatusText('Analyzing image…');
   }
 
-  async function handleFile(file: File) {
-    if (previewUrl) URL.revokeObjectURL(previewUrl);
-    const nextPreview = URL.createObjectURL(file);
+  async function handleFile(file: File, bypassCache = false) {
+    if (!bypassCache && previewUrl) URL.revokeObjectURL(previewUrl);
+    const nextPreview = bypassCache && previewUrl ? previewUrl : URL.createObjectURL(file);
     setPreviewUrl(nextPreview);
-    setResult(null);
+    setCurrentFile(file);
+    if (!bypassCache) setResult(null);
     setError(null);
+    setRescanning(bypassCache);
     setView('analyzing');
-    setStatusText('Uploading and analyzing…');
+    setStatusText(bypassCache ? 'Re-scanning without cache…' : 'Uploading and analyzing…');
 
     try {
-      const uploaded = await uploadMedia(file);
+      const uploaded = await uploadMedia(file, { bypassCache });
       const finished = await waitForScan(uploaded, (update) => {
         if (update.status === 'processing') {
           setStatusText('Analysis is still running…');
@@ -58,6 +64,8 @@ export default function App() {
           : 'Something went wrong while checking this image.';
       setError(message);
       setView('error');
+    } finally {
+      setRescanning(false);
     }
   }
 
@@ -70,7 +78,7 @@ export default function App() {
           </div>
           <div>
             <h1 className="text-lg font-semibold sm:text-xl">MediaAuth</h1>
-            <p className="text-sm text-slate-600">Public AI and media authenticity checker</p>
+            <p className="text-sm text-slate-600">Personal AI and media authenticity checker</p>
           </div>
         </div>
       </header>
@@ -78,7 +86,7 @@ export default function App() {
       <main className="mx-auto flex max-w-5xl flex-col gap-6 px-4 py-6 sm:px-6 sm:py-8">
         <section className="space-y-2">
           <h2 className="text-2xl font-semibold tracking-tight sm:text-3xl">
-            Check an image without creating an account
+            Check an image on this machine
           </h2>
           <p className="max-w-3xl text-sm leading-relaxed text-slate-600 sm:text-base">
             Results use four honest labels: Verified Origin, AI-Generated (Disclosed),
@@ -129,7 +137,13 @@ export default function App() {
         ) : null}
 
         {view === 'done' && result && previewUrl ? (
-          <AnalysisResults result={result} previewUrl={previewUrl} onReset={reset} />
+          <AnalysisResults
+            result={result}
+            previewUrl={previewUrl}
+            onReset={reset}
+            onRescanFresh={currentFile ? () => handleFile(currentFile, true) : undefined}
+            rescanning={rescanning}
+          />
         ) : null}
 
         <footer className="pb-8 text-xs leading-relaxed text-slate-500 sm:text-sm">

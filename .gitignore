@@ -23,4 +23,10 @@ backend/.venv/
 backend/uploads/
 uploads/
 
+# Local scan cache (hashes + verdict metadata only)
+backend/data/
+*.sqlite
+*.sqlite3
+*.db
+
 .DS_Store

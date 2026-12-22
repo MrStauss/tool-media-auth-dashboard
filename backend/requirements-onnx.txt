@@ -1,0 +1,2 @@
+# Optional CPU runtime for a local .onnx detector. Not required for the default install.
+onnxruntime>=1.17.0

@@ -89,7 +89,7 @@ export function Dropzone({ disabled, onFile, onReject }: DropzoneProps) {
           </h2>
           <p className="text-sm sm:text-base text-slate-600 max-w-xl">
             Drag and drop, choose a file, paste with Ctrl+V / Cmd+V, or use your phone camera.
-            No account required.
+            For personal use on this machine.
           </p>
         </div>
 
@@ -120,8 +120,8 @@ export function Dropzone({ disabled, onFile, onReject }: DropzoneProps) {
         </p>
 
         <p className="max-w-xl rounded-xl bg-slate-50 px-4 py-3 text-left text-xs sm:text-sm leading-relaxed text-slate-600">
-          Privacy: uploaded media is analyzed in memory/ephemerally and deleted immediately
-          after processing. Files are not kept as a public scan history.
+          Privacy: uploaded media is analyzed in memory and discarded immediately after
+          processing. A local cache may keep hashes and verdict metadata, never the raw image.
         </p>
       </div>
 

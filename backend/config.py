@@ -27,11 +27,86 @@ TWILIO_WHATSAPP_NUMBER = os.getenv("TWILIO_WHATSAPP_NUMBER", "")
 TWILIO_CONTENT_SID = os.getenv("TWILIO_CONTENT_SID", "")
 PUBLIC_APP_URL = os.getenv("PUBLIC_APP_URL", "http://localhost:5173").rstrip("/")
 API_URL = os.getenv("API_URL", "http://localhost:8000").rstrip("/")
-DETECTOR_MODEL_PATH = os.getenv("DETECTOR_MODEL_PATH", "").strip()
 
 # ELA is probabilistic. Only extreme JPEG recompression error counts as a strong signal.
 ELA_STRONG_SCORE = float(os.getenv("ELA_STRONG_SCORE", "0.45"))
 DETECTOR_FAKE_THRESHOLD = float(os.getenv("DETECTOR_FAKE_THRESHOLD", "0.80"))
+DETECTOR_COMBINED_THRESHOLD = float(os.getenv("DETECTOR_COMBINED_THRESHOLD", "0.65"))
+
+DETECTOR_DISCLAIMER = "Probabilistic — verify source"
+DEFAULT_HF_DETECTOR_MODEL = "Ateeqq/ai-vs-human-image-detector"
+DEFAULT_HF_INFERENCE_URL = "https://router.huggingface.co/hf-inference/models"
+VALID_DETECTOR_PROVIDERS = {"auto", "onnx", "huggingface", "disabled"}
+
+
+def _env(name: str, default: str = "") -> str:
+    return os.getenv(name, default).strip()
+
+
+def detector_provider() -> str:
+    value = _env("DETECTOR_PROVIDER", "auto").lower() or "auto"
+    return value if value in VALID_DETECTOR_PROVIDERS else "auto"
+
+
+def detector_model_path() -> str:
+    return _env("DETECTOR_MODEL_PATH")
+
+
+def hf_api_token() -> str:
+    return _env("HF_API_TOKEN") or _env("HF_TOKEN")
+
+
+def hf_detector_model() -> str:
+    return _env("HF_DETECTOR_MODEL", DEFAULT_HF_DETECTOR_MODEL) or DEFAULT_HF_DETECTOR_MODEL
+
+
+def hf_inference_url() -> str:
+    return _env("HF_INFERENCE_URL", DEFAULT_HF_INFERENCE_URL) or DEFAULT_HF_INFERENCE_URL
+
+
+def hf_inference_timeout() -> float:
+    try:
+        return float(_env("HF_INFERENCE_TIMEOUT", "20") or "20")
+    except ValueError:
+        return 20.0
+
+
+def onnx_ai_class_index() -> int:
+    try:
+        return int(_env("ONNX_AI_CLASS_INDEX", "1") or "1")
+    except ValueError:
+        return 1
+
+
+def onnx_input_size() -> int:
+    try:
+        size = int(_env("ONNX_INPUT_SIZE", "224") or "224")
+    except ValueError:
+        return 224
+    return size if size > 0 else 224
+
+
+def scan_cache_db_path() -> Path:
+    raw = _env("SCAN_CACHE_DB_PATH")
+    if raw:
+        return Path(raw)
+    return BACKEND_DIR / "data" / "scan_cache.sqlite3"
+
+
+def phash_max_distance() -> int:
+    try:
+        value = int(_env("PHASH_MAX_DISTANCE", "4") or "4")
+    except ValueError:
+        return 4
+    return max(0, value)
+
+
+def scan_cache_enabled() -> bool:
+    return _env("SCAN_CACHE_ENABLED", "true").lower() not in {"0", "false", "no", "off"}
+
+
+# Backwards-compatible module attribute used by older imports.
+DETECTOR_MODEL_PATH = detector_model_path()
 
 
 def cors_origins() -> list[str]:

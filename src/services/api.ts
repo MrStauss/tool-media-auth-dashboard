@@ -35,6 +35,11 @@ export interface ForensicDetails {
   ela_probabilistic?: boolean | null;
   detector_available?: boolean | null;
   detector_reason?: string | null;
+  detector_provider?: string | null;
+  detector_model?: string | null;
+  ai_probability?: number | null;
+  confidence_band?: string | null;
+  disclaimer?: string | null;
 }
 
 export interface AiDisclosureDetails {
@@ -52,7 +57,21 @@ export interface DetectorDetails {
   configured?: boolean | null;
   prediction?: string | null;
   fake_probability?: number | null;
+  ai_probability?: number | null;
+  confidence_band?: string | null;
+  provider?: string | null;
+  model_name?: string | null;
+  disclaimer?: string | null;
   reason?: string | null;
+}
+
+export interface CacheDetails {
+  hit?: boolean | null;
+  match_type?: 'exact' | 'perceptual' | string | null;
+  hamming_distance?: number | null;
+  sha256?: string | null;
+  phash?: string | null;
+  cached_at?: string | null;
 }
 
 export interface AnalysisDetails {
@@ -65,6 +84,7 @@ export interface AnalysisDetails {
   ai_disclosure?: AiDisclosureDetails | null;
   ela?: Record<string, unknown> | null;
   detector?: DetectorDetails | null;
+  cache?: CacheDetails | null;
   heatmap_base64?: string | null;
   error?: string | null;
 }
@@ -82,6 +102,7 @@ export interface AnalysisResponse {
   created_at: string;
   evidence: string[];
   mime_type?: string | null;
+  cache?: CacheDetails | null;
 }
 
 export class ApiError extends Error {
@@ -148,13 +169,23 @@ function unreachableError(): ApiError {
   );
 }
 
-export async function uploadMedia(file: File): Promise<AnalysisResponse> {
+export async function uploadMedia(
+  file: File,
+  options?: { bypassCache?: boolean },
+): Promise<AnalysisResponse> {
   const formData = new FormData();
   formData.append('file', file);
+  if (options?.bypassCache) {
+    formData.append('bypass_cache', 'true');
+  }
+
+  const url = options?.bypassCache
+    ? `${API_URL}/analyze?bypass_cache=true`
+    : `${API_URL}/analyze`;
 
   let response: Response;
   try {
-    response = await fetch(`${API_URL}/analyze`, {
+    response = await fetch(url, {
       method: 'POST',
       body: formData,
     });
@@ -209,6 +240,22 @@ export async function waitForScan(
   }
 
   return current;
+}
+
+export function cacheBadgeLabel(cache: CacheDetails | null | undefined): string | null {
+  if (!cache?.hit) return null;
+  if (cache.match_type === 'perceptual') return 'Cached · near match';
+  return 'Cached · exact match';
+}
+
+export function detectorEnableHint(detector: DetectorDetails | null | undefined): string {
+  if (detector?.available) {
+    return detector.disclaimer || 'Probabilistic — verify source';
+  }
+  return (
+    detector?.reason ||
+    'No ML detector is configured yet. Set HF_API_TOKEN for Hugging Face Inference, or DETECTOR_MODEL_PATH for a local ONNX model.'
+  );
 }
 
 export function evidenceBullets(result: AnalysisResponse): string[] {

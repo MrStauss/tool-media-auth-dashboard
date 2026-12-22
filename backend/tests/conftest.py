@@ -25,6 +25,36 @@ def jpeg_bytes(color=(40, 80, 120), size=(64, 64), software: str | None = None) 
     return buffer.getvalue()
 
 
+def pattern_image(size=(96, 96)) -> Image.Image:
+    image = Image.new("RGB", size)
+    pixels = image.load()
+    width, height = size
+    for y in range(height):
+        for x in range(width):
+            pixels[x, y] = ((x * 7) % 256, (y * 11) % 256, ((x * 3) + (y * 5)) % 256)
+    return image
+
+
+def pattern_jpeg_bytes(size=(96, 96), quality: int = 95) -> bytes:
+    buffer = io.BytesIO()
+    pattern_image(size).save(buffer, format="JPEG", quality=quality)
+    return buffer.getvalue()
+
+
+def reencoded_pattern_jpeg_bytes(size=(96, 96), quality: int = 55) -> bytes:
+    original = Image.open(io.BytesIO(pattern_jpeg_bytes(size=size, quality=95)))
+    buffer = io.BytesIO()
+    original.convert("RGB").save(buffer, format="JPEG", quality=quality)
+    return buffer.getvalue()
+
+
+def resized_pattern_jpeg_bytes(size=(96, 96), resized=(90, 90), quality: int = 85) -> bytes:
+    original = pattern_image(size).resize(resized, Image.Resampling.LANCZOS)
+    buffer = io.BytesIO()
+    original.save(buffer, format="JPEG", quality=quality)
+    return buffer.getvalue()
+
+
 def png_bytes(color=(10, 20, 30), size=(64, 64), text: dict | None = None) -> bytes:
     image = Image.new("RGB", size, color)
     buffer = io.BytesIO()
@@ -53,30 +83,68 @@ def iptc_ai_png_bytes() -> bytes:
     return buffer.getvalue()
 
 
-@pytest.fixture
-def client(tmp_path, monkeypatch):
-    upload_dir = tmp_path / "uploads"
-    upload_dir.mkdir()
+def _reload_app(monkeypatch, upload_dir: Path, cache_db: Path, max_upload_bytes: str):
     monkeypatch.setenv("UPLOAD_DIR", str(upload_dir))
-    monkeypatch.setenv("MAX_UPLOAD_BYTES", "2048")
+    monkeypatch.setenv("MAX_UPLOAD_BYTES", max_upload_bytes)
     monkeypatch.setenv("CORS_ORIGINS", "http://localhost:5173")
+    monkeypatch.setenv("SCAN_CACHE_DB_PATH", str(cache_db))
+    monkeypatch.setenv("SCAN_CACHE_ENABLED", "true")
+    monkeypatch.setenv("DETECTOR_PROVIDER", "auto")
+    monkeypatch.delenv("HF_API_TOKEN", raising=False)
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+    monkeypatch.delenv("DETECTOR_MODEL_PATH", raising=False)
 
     import importlib
     import config
     import upload_safety
+    import scan_cache
     import pipeline
     import main
 
+    scan_cache.reset_cache_connections()
     importlib.reload(config)
     importlib.reload(upload_safety)
+    importlib.reload(scan_cache)
     importlib.reload(pipeline)
     importlib.reload(main)
-    main.UPLOAD_DIR = upload_dir
-    main.UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     main.analysis_db.clear()
+    return main
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    upload_dir = tmp_path / "uploads"
+    upload_dir.mkdir()
+    cache_db = tmp_path / "scan_cache.sqlite3"
+    main = _reload_app(monkeypatch, upload_dir, cache_db, "2048")
 
     from fastapi.testclient import TestClient
 
     with TestClient(main.app) as test_client:
         test_client.upload_dir = upload_dir
+        test_client.cache_db = cache_db
         yield test_client
+
+    import scan_cache
+
+    scan_cache.reset_cache_connections()
+
+
+@pytest.fixture
+def cache_client(tmp_path, monkeypatch):
+    upload_dir = tmp_path / "uploads"
+    upload_dir.mkdir()
+    cache_db = tmp_path / "scan_cache.sqlite3"
+    main = _reload_app(monkeypatch, upload_dir, cache_db, str(2 * 1024 * 1024))
+
+    from fastapi.testclient import TestClient
+
+    with TestClient(main.app) as test_client:
+        test_client.upload_dir = upload_dir
+        test_client.cache_db = cache_db
+        test_client.main = main
+        yield test_client
+
+    import scan_cache
+
+    scan_cache.reset_cache_connections()
