@@ -73,6 +73,9 @@ def _store_result(analysis_id: str, filename: str, payload: Dict[str, Any]) -> A
     details["c2pa_raw"] = payload.get("c2pa")
     details["ela"] = payload.get("ela")
     details["detector"] = payload.get("detector")
+    # Heatmap is stripped from the ELA summary; keep it on the stored scan so the
+    # checker UI can toggle the probabilistic visual aid.
+    details["heatmap_base64"] = payload.get("heatmap_base64")
     result = AnalysisResult(
         id=analysis_id,
         filename=filename,

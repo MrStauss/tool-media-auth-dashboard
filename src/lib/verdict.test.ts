@@ -1,0 +1,76 @@
+import { describe, expect, it } from 'vitest';
+import type { AnalysisResponse } from '../services/api';
+import { evidenceBullets, friendlyApiMessage } from '../services/api';
+import {
+  buildEvidenceReport,
+  buildPlainTextSummary,
+  neverAuthenticLabel,
+  presentVerdict,
+} from './verdict';
+
+const sample = (overrides: Partial<AnalysisResponse> = {}): AnalysisResponse => ({
+  id: 'abc123',
+  filename: 'photo.jpg',
+  status: 'completed',
+  trust_score: 0,
+  verdict: 'Unverified / Inconclusive',
+  confidence: 'low',
+  metadata_score: 0,
+  forensic_score: 0,
+  details: {
+    why: ['No C2PA Content Credentials were found.'],
+    heatmap_base64: 'data:image/png;base64,aaa',
+  },
+  created_at: '2026-12-22T00:00:00Z',
+  evidence: ['No C2PA Content Credentials were found.'],
+  mime_type: 'image/jpeg',
+  ...overrides,
+});
+
+describe('verdict presentation', () => {
+  it('maps all four backend verdicts to distinct tones', () => {
+    expect(presentVerdict('Verified Origin').tone).toBe('verified');
+    expect(presentVerdict('AI-Generated (Disclosed)').tone).toBe('disclosed');
+    expect(presentVerdict('Suspicious / Likely AI').tone).toBe('suspicious');
+    expect(presentVerdict('Unverified / Inconclusive').tone).toBe('unverified');
+  });
+
+  it('adds the probabilistic disclaimer only for suspicious results', () => {
+    expect(presentVerdict('Suspicious / Likely AI').disclaimer).toBe(
+      'Probabilistic — verify source',
+    );
+    expect(presentVerdict('Verified Origin').disclaimer).toBeUndefined();
+  });
+
+  it('never treats unverified results as authentic', () => {
+    const presentation = presentVerdict('Unverified / Inconclusive');
+    expect(presentation.headline.toLowerCase()).not.toContain('authentic');
+    expect(presentation.summary.toLowerCase()).toContain('not a finding of authenticity');
+    expect(neverAuthenticLabel('Unverified / Inconclusive')).toBe(true);
+    expect(neverAuthenticLabel('authentic')).toBe(false);
+  });
+});
+
+describe('API mapping', () => {
+  it('prefers top-level evidence bullets from the backend', () => {
+    expect(evidenceBullets(sample())).toEqual(['No C2PA Content Credentials were found.']);
+  });
+
+  it('maps oversized, invalid, and unreachable errors to plain language', () => {
+    expect(friendlyApiMessage(413, 'File exceeds the 10485760 byte upload limit')).toMatch(/too large|exceeds/i);
+    expect(friendlyApiMessage(400, 'File is not a valid image')).toMatch(/not a valid image/i);
+    expect(friendlyApiMessage(undefined, undefined)).toMatch(/failed/i);
+  });
+
+  it('builds a shareable summary and JSON report without the heatmap blob', () => {
+    const result = sample({ verdict: 'Suspicious / Likely AI', confidence: 'medium' });
+    const text = buildPlainTextSummary(result);
+    expect(text).toContain('Suspicious / Likely AI');
+    expect(text).toContain('Probabilistic — verify source');
+    expect(text).toContain('No C2PA Content Credentials were found.');
+
+    const report = buildEvidenceReport(result);
+    expect(report.verdict).toBe('Suspicious / Likely AI');
+    expect(JSON.stringify(report)).not.toContain('heatmap_base64');
+  });
+});

@@ -1,146 +1,293 @@
-// src/components/AnalysisResults.tsx
-import { useEffect, useState } from 'react';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { Badge } from '@/components/ui/badge';
-import { Progress } from '@/components/ui/progress';
-import { AlertCircle, CheckCircle, Shield, FileSearch } from 'lucide-react';
-import { pollForResults, AnalysisResponse } from '@/services/api';
+import {
+  AlertTriangle,
+  Check,
+  ChevronDown,
+  Copy,
+  Download,
+  HelpCircle,
+  Image as ImageIcon,
+  Layers,
+  RotateCcw,
+  ShieldCheck,
+  Sparkles,
+} from 'lucide-react';
+import { useMemo, useState, type ReactNode } from 'react';
+import { buildEvidenceReport, buildPlainTextSummary, presentVerdict } from '../lib/verdict';
+import type { AnalysisResponse } from '../services/api';
+import { evidenceBullets } from '../services/api';
 
 interface AnalysisResultsProps {
-  analysisId: string;
+  result: AnalysisResponse;
+  previewUrl: string;
+  onReset: () => void;
 }
 
-export function AnalysisResults({ analysisId }: AnalysisResultsProps) {
-  const [result, setResult] = useState<AnalysisResponse | null>(null);
-  const [loading, setLoading] = useState(true);
+const TONE_STYLES = {
+  verified: {
+    wrap: 'border-emerald-300 bg-emerald-50',
+    badge: 'bg-emerald-600 text-white',
+    icon: ShieldCheck,
+  },
+  disclosed: {
+    wrap: 'border-amber-300 bg-amber-50',
+    badge: 'bg-violet-700 text-white',
+    icon: Sparkles,
+  },
+  suspicious: {
+    wrap: 'border-red-300 bg-red-50',
+    badge: 'bg-red-600 text-white',
+    icon: AlertTriangle,
+  },
+  unverified: {
+    wrap: 'border-slate-300 bg-slate-100',
+    badge: 'bg-slate-600 text-white',
+    icon: HelpCircle,
+  },
+} as const;
 
-  useEffect(() => {
-    pollForResults(analysisId, (update) => {
-      setResult(update);
-      setLoading(update.status === 'processing');
-    });
-  }, [analysisId]);
+function yesNo(value: boolean | null | undefined): string {
+  if (value === true) return 'Yes';
+  if (value === false) return 'No';
+  return 'Unknown';
+}
 
-  if (loading || !result) {
-    return (
-      <Card className="w-full">
-        <CardContent className="pt-6">
-          <div className="flex items-center justify-center space-x-2">
-            <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-primary" />
-            <p>Analyzing media... {result?.status === 'processing' && '(Processing)'}</p>
-          </div>
-        </CardContent>
-      </Card>
-    );
+function display(value: string | number | null | undefined, fallback = 'Not reported'): string {
+  if (value === null || value === undefined || value === '') return fallback;
+  return String(value);
+}
+
+export function AnalysisResults({ result, previewUrl, onReset }: AnalysisResultsProps) {
+  const presentation = presentVerdict(result.verdict);
+  const tone = TONE_STYLES[presentation.tone];
+  const Icon = tone.icon;
+  const bullets = evidenceBullets(result);
+  const heatmap = result.details?.heatmap_base64 || null;
+  const [showHeatmap, setShowHeatmap] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(false);
+
+  const summary = useMemo(() => buildPlainTextSummary(result), [result]);
+  const c2pa = result.details?.c2pa;
+  const metadata = result.details?.metadata;
+  const forensic = result.details?.forensic;
+  const disclosure = result.details?.ai_disclosure;
+  const detector = result.details?.detector;
+
+  async function copySummary() {
+    try {
+      await navigator.clipboard.writeText(summary);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setCopied(false);
+    }
   }
 
-  const getVerdictColor = (verdict: string) => {
-    switch (verdict) {
-      case 'authentic': return 'bg-green-500';
-      case 'likely_authentic': return 'bg-green-400';
-      case 'uncertain': return 'bg-yellow-500';
-      case 'likely_manipulated': return 'bg-orange-500';
-      case 'manipulated': return 'bg-red-500';
-      default: return 'bg-gray-500';
-    }
-  };
+  function downloadReport() {
+    const blob = new Blob([JSON.stringify(buildEvidenceReport(result), null, 2)], {
+      type: 'application/json',
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `mediaauth-${result.id}.json`;
+    link.click();
+    URL.revokeObjectURL(url);
+  }
 
   return (
-    <div className="space-y-6">
-      {/* Trust Score Card */}
-      <Card>
-        <CardHeader>
-          <CardTitle className="flex items-center justify-between">
-            <span>Trust Score</span>
-            <Badge className={getVerdictColor(result.verdict)}>
-              {result.verdict.replace('_', ' ').toUpperCase()}
-            </Badge>
-          </CardTitle>
-        </CardHeader>
-        <CardContent>
-          <div className="text-4xl font-bold mb-2">{result.trust_score}/100</div>
-          <Progress value={result.trust_score} className="h-2" />
-          <p className="text-sm text-muted-foreground mt-2">
-            Confidence: {result.confidence}
-          </p>
-        </CardContent>
-      </Card>
-
-      {/* Component Scores */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        <ScoreCard
-          title="Metadata"
-          score={result.metadata_score}
-          icon={<FileSearch className="h-4 w-4" />}
-          details={result.details.metadata}
-        />
-        <ScoreCard
-          title="Forensic"
-          score={result.forensic_score}
-          icon={<Shield className="h-4 w-4" />}
-          details={result.details.forensic}
-        />
-        <ScoreCard
-          title="Physics"
-          score={result.physics_score || 0}
-          icon={<AlertCircle className="h-4 w-4" />}
-          details={null}
-        />
+    <section className="space-y-5">
+      <div className={`rounded-2xl border p-5 sm:p-6 ${tone.wrap}`}>
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+          <div className="flex items-start gap-3">
+            <div className={`mt-0.5 rounded-xl p-2 ${tone.badge}`}>
+              <Icon className="h-6 w-6" />
+            </div>
+            <div>
+              <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                Warning label
+              </p>
+              <h2 className="text-2xl font-semibold text-slate-900">{presentation.headline}</h2>
+              <p className="mt-2 text-sm sm:text-base text-slate-700">{presentation.summary}</p>
+              {presentation.disclaimer ? (
+                <p className="mt-3 inline-flex rounded-full bg-red-600 px-3 py-1 text-xs font-semibold text-white">
+                  {presentation.disclaimer}
+                </p>
+              ) : null}
+            </div>
+          </div>
+          <div className="min-w-0 text-sm text-slate-600 sm:max-w-[14rem] sm:shrink-0 sm:text-right">
+            <p className="font-medium text-slate-800 break-words">{result.filename}</p>
+            <p className="break-words">Scan {result.id}</p>
+            <p>Confidence: {result.confidence}</p>
+          </div>
+        </div>
       </div>
 
-      {/* Technical Details */}
-      {result.details.forensic && (
-        <Card>
-          <CardHeader>
-            <CardTitle>Forensic Analysis</CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-2">
-            <div className="flex justify-between">
-              <span>Noise Consistency</span>
-              <span>{(result.details.forensic.noise_consistency * 100).toFixed(1)}%</span>
-            </div>
-            <div className="flex justify-between">
-              <span>Compression Artifacts</span>
-              <span>{(result.details.forensic.compression_artifacts * 100).toFixed(1)}%</span>
-            </div>
-            <div className="flex justify-between">
-              <span>ELA Score</span>
-              <span>{(result.details.forensic.ela_score * 100).toFixed(1)}%</span>
-            </div>
-          </CardContent>
-        </Card>
-      )}
+      <div className="grid gap-5 lg:grid-cols-2">
+        <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5">
+          <div className="mb-3 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <h3 className="font-semibold text-slate-900">
+              {showHeatmap ? 'ELA heatmap' : 'Uploaded image'}
+            </h3>
+            <button
+              type="button"
+              onClick={() => setShowHeatmap((value) => !value)}
+              disabled={!heatmap}
+              className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-slate-300 px-3 py-2 text-sm font-medium text-slate-800 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {showHeatmap ? <ImageIcon className="h-4 w-4" /> : <Layers className="h-4 w-4" />}
+              {showHeatmap ? 'Show original' : 'Show ELA heatmap'}
+            </button>
+          </div>
+          <div className="overflow-hidden rounded-xl bg-slate-950">
+            <img
+              src={showHeatmap && heatmap ? heatmap : previewUrl}
+              alt={showHeatmap ? 'Error Level Analysis heatmap' : 'Uploaded image preview'}
+              className="mx-auto max-h-[28rem] w-full object-contain"
+            />
+          </div>
+          <p className="mt-3 text-xs sm:text-sm leading-relaxed text-slate-600">
+            ELA is a probabilistic visual aid, not proof. Bright regions can appear after ordinary
+            re-saving, screenshots, or compression, and a quiet heatmap does not prove an image is
+            authentic.
+          </p>
+          {!heatmap ? (
+            <p className="mt-2 text-xs text-slate-500">No ELA heatmap was returned for this scan.</p>
+          ) : null}
+        </div>
+
+        <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5">
+          <h3 className="font-semibold text-slate-900">Why we labeled it this way</h3>
+          <ul className="mt-3 space-y-3">
+            {bullets.map((item) => (
+              <li key={item} className="flex gap-2 text-sm leading-relaxed text-slate-700">
+                <Check className="mt-0.5 h-4 w-4 shrink-0 text-slate-500" />
+                <span>{item}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      </div>
+
+      <div className="flex flex-col gap-3 sm:flex-row">
+        <button
+          type="button"
+          onClick={copySummary}
+          className="inline-flex min-h-12 items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm font-medium text-slate-800 hover:bg-slate-50"
+        >
+          <Copy className="h-4 w-4" />
+          {copied ? 'Copied summary' : 'Copy summary'}
+        </button>
+        <button
+          type="button"
+          onClick={downloadReport}
+          className="inline-flex min-h-12 items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm font-medium text-slate-800 hover:bg-slate-50"
+        >
+          <Download className="h-4 w-4" />
+          Download JSON report
+        </button>
+        <button
+          type="button"
+          onClick={onReset}
+          className="inline-flex min-h-12 items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-3 text-sm font-medium text-white hover:bg-slate-800"
+        >
+          <RotateCcw className="h-4 w-4" />
+          Check another image
+        </button>
+      </div>
+
+      <div className="rounded-2xl border border-slate-200 bg-white">
+        <button
+          type="button"
+          onClick={() => setDetailsOpen((value) => !value)}
+          className="flex w-full items-center justify-between px-4 py-4 text-left sm:px-5"
+        >
+          <span className="font-semibold text-slate-900">Technical details</span>
+          <ChevronDown className={`h-5 w-5 text-slate-500 transition ${detailsOpen ? 'rotate-180' : ''}`} />
+        </button>
+        {detailsOpen ? (
+          <div className="space-y-4 border-t border-slate-200 px-4 py-4 text-sm text-slate-700 sm:px-5">
+            <DetailBlock title="C2PA Content Credentials">
+              <DetailRow label="Manifest present" value={yesNo(c2pa?.exists)} />
+              <DetailRow label="Signature valid" value={yesNo(c2pa?.valid)} />
+              <DetailRow label="Validation state" value={display(c2pa?.validation_state)} />
+              <DetailRow label="Issuer" value={display(c2pa?.issuer)} />
+              <DetailRow label="Capture device confirmed" value={yesNo(c2pa?.capture_device)} />
+              <DetailRow label="AI-generation claim" value={yesNo(c2pa?.ai_generated)} />
+            </DetailBlock>
+
+            <DetailBlock title="EXIF and editing software">
+              <DetailRow label="Camera" value={display(metadata?.camera)} />
+              <DetailRow label="Software" value={display(metadata?.software)} />
+              <DetailRow label="Metadata stripped" value={yesNo(metadata?.stripped)} />
+              <p className="text-slate-600">
+                Editing software records history. It does not prove authenticity, and it does not
+                increase a trust finding.
+              </p>
+            </DetailBlock>
+
+            <DetailBlock title="AI disclosure">
+              <DetailRow label="Disclosed" value={yesNo(disclosure?.disclosed)} />
+              <DetailRow
+                label="DigitalSourceType"
+                value={display(disclosure?.ai_digital_source_types?.join(', ') || disclosure?.digital_source_types?.join(', '))}
+              />
+              <DetailRow
+                label="Generator mentions"
+                value={display(disclosure?.generator_mentions?.join('; '))}
+              />
+              {disclosure?.reasons?.length ? (
+                <ul className="list-disc space-y-1 pl-5">
+                  {disclosure.reasons.map((reason) => (
+                    <li key={reason}>{reason}</li>
+                  ))}
+                </ul>
+              ) : (
+                <p>No AI disclosure metadata was reported.</p>
+              )}
+            </DetailBlock>
+
+            <DetailBlock title="Forensics and ML detector">
+              <DetailRow
+                label="ELA score"
+                value={
+                  typeof forensic?.ela_score === 'number'
+                    ? forensic.ela_score.toFixed(3)
+                    : 'Not reported'
+                }
+              />
+              <DetailRow label="ELA treated as proof" value="No — probabilistic only" />
+              <DetailRow
+                label="ML detector available"
+                value={yesNo(forensic?.detector_available ?? detector?.available)}
+              />
+              <DetailRow
+                label="Detector status"
+                value={display(forensic?.detector_reason || detector?.reason)}
+              />
+            </DetailBlock>
+          </div>
+        ) : null}
+      </div>
+    </section>
+  );
+}
+
+function DetailBlock({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <div className="space-y-2">
+      <h4 className="font-medium text-slate-900">{title}</h4>
+      {children}
     </div>
   );
 }
 
-function ScoreCard({ title, score, icon, details }: {
-  title: string;
-  score: number;
-  icon: React.ReactNode;
-  details: any;
-}) {
+function DetailRow({ label, value }: { label: string; value: string }) {
   return (
-    <Card>
-      <CardHeader className="pb-2">
-        <CardTitle className="text-sm font-medium flex items-center gap-2">
-          {icon}
-          {title}
-        </CardTitle>
-      </CardHeader>
-      <CardContent>
-        <div className="text-2xl font-bold">{score.toFixed(1)}%</div>
-        {details?.camera && (
-          <p className="text-xs text-muted-foreground mt-1">
-            Camera: {details.camera}
-          </p>
-        )}
-        {details?.software && (
-          <p className="text-xs text-red-500 mt-1">
-            Edited with: {details.software}
-          </p>
-        )}
-      </CardContent>
-    </Card>
+    <div className="flex flex-col gap-0.5 sm:flex-row sm:justify-between sm:gap-4">
+      <span className="text-slate-500">{label}</span>
+      <span className="break-words sm:text-right">{value}</span>
+    </div>
   );
 }
