@@ -58,6 +58,7 @@ def test_unconfigured_auto_detector_is_honest(monkeypatch):
     assert result["fake_probability"] is None
     assert "HF_API_TOKEN" in result["reason"]
     assert "DETECTOR_MODEL_PATH" in result["reason"]
+    assert "ONNX_MODELS_JSON" in result["reason"]
 
 
 @pytest.mark.asyncio

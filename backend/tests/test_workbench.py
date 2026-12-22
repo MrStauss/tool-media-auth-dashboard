@@ -172,4 +172,7 @@ def test_multi_model_results_are_returned_side_by_side(cache_client, monkeypatch
     scores = {item["model_name"]: item["ai_probability"] for item in models}
     assert scores["model-a"] == pytest.approx(0.91)
     assert scores["model-b"] == pytest.approx(0.22)
-    assert payload["verdict"] == SUSPICIOUS
+    assert payload.get("agreement") == "disagree" or (payload.get("details") or {}).get("agreement") == "disagree"
+    assert payload["verdict"] == UNVERIFIED
+    assert payload.get("trust_score") is None
+    assert payload.get("calibrated") is False

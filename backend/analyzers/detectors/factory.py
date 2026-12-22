@@ -8,11 +8,19 @@ from analyzers.detectors.ensemble import EnsembleDetector
 from analyzers.detectors.huggingface import HuggingFaceDetector
 from analyzers.detectors.onnx_detector import OnnxDetector
 from analyzers.detectors.unavailable import UnavailableDetector
-from config import detector_model_path, detector_provider, hf_api_token, hf_detector_models
+from config import (
+    detector_model_path,
+    detector_provider,
+    hf_api_token,
+    hf_detector_models,
+    load_onnx_model_configs,
+    onnx_models_configured,
+)
 
 UNCONFIGURED_REASON = (
     "No ML detector is configured. Set HF_API_TOKEN to use Hugging Face Inference, "
-    "or set DETECTOR_MODEL_PATH to a local .onnx file. No score is produced until then."
+    "set DETECTOR_MODEL_PATH to a local .onnx file, or set ONNX_MODELS_JSON / "
+    "ONNX_MODELS_CONFIG for a local multi-model ensemble. No score is produced until then."
 )
 
 
@@ -25,6 +33,7 @@ def resolve_provider(
     selected = (provider if provider is not None else detector_provider()).strip().lower() or "auto"
     path = detector_model_path() if model_path is None else model_path.strip()
     api_token = hf_api_token() if token is None else token.strip()
+    onnx_ready = bool(path) or (model_path is None and onnx_models_configured())
 
     if selected == "disabled":
         return "disabled"
@@ -35,9 +44,9 @@ def resolve_provider(
     if selected == "all":
         return "all"
     # auto: run every configured backend so agreement is visible.
-    if path and api_token:
+    if onnx_ready and api_token:
         return "all"
-    if path:
+    if onnx_ready:
         return "onnx"
     if api_token:
         return "huggingface"
@@ -52,14 +61,14 @@ def build_detectors(
 ) -> List:
     path = detector_model_path() if model_path is None else (model_path or "").strip()
     api_token = hf_api_token() if token is None else (token or "").strip()
-    selected = resolve_provider(provider=provider, model_path=path, token=api_token)
+    selected = resolve_provider(provider=provider, model_path=model_path, token=token)
     detectors = []
 
     wants_onnx = selected in {"onnx", "all"}
     wants_hf = selected in {"huggingface", "all"}
 
     if wants_onnx:
-        detectors.append(OnnxDetector(path))
+        detectors.extend(_build_onnx_detectors(path, explicit_path=model_path is not None))
     if wants_hf:
         if not api_token:
             detectors.append(
@@ -84,6 +93,34 @@ def build_detectors(
         else:
             detectors.append(UnavailableDetector(UNCONFIGURED_REASON, provider="disabled", configured=False))
     return detectors
+
+
+def _build_onnx_detectors(path: str, *, explicit_path: bool) -> List:
+    if not explicit_path:
+        try:
+            configs = load_onnx_model_configs()
+        except Exception as exc:
+            return [
+                UnavailableDetector(
+                    f"ONNX multi-model config could not be loaded: {exc}. No ML score was produced.",
+                    provider="onnx",
+                    configured=True,
+                )
+            ]
+        if configs:
+            return [
+                OnnxDetector(
+                    item["path"],
+                    name=item.get("name"),
+                    ai_class_index=item.get("ai_class_index"),
+                    input_size=item.get("input_size"),
+                    normalization=item.get("normalization"),
+                    input_layout=item.get("input_layout"),
+                    resize_mode=item.get("resize_mode"),
+                )
+                for item in configs
+            ]
+    return [OnnxDetector(path)]
 
 
 def get_detector(

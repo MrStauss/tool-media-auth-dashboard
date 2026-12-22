@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from analyzers.detectors.base import unavailable_result
-from config import DETECTOR_DISCLAIMER
+from config import DETECTOR_DISCLAIMER, DETECTOR_FAKE_THRESHOLD
 
 
 class EnsembleDetector:
@@ -44,9 +44,35 @@ def model_entry(result: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _score_of(item: Dict[str, Any]) -> Optional[float]:
+    value = item.get("ai_probability", item.get("fake_probability"))
+    if isinstance(value, (int, float)):
+        return float(value)
+    return None
+
+
+def model_agreement(models: List[Dict[str, Any]], threshold: float = DETECTOR_FAKE_THRESHOLD) -> str:
+    scored = [
+        item
+        for item in models
+        if item.get("available") and _score_of(item) is not None
+    ]
+    if not scored:
+        return "unavailable"
+    if len(scored) == 1:
+        return "single_model"
+    votes = ["ai" if (_score_of(item) or 0.0) >= threshold else "human" for item in scored]
+    if all(vote == "ai" for vote in votes):
+        return "agree_ai"
+    if all(vote == "human" for vote in votes):
+        return "agree_human"
+    return "disagree"
+
+
 def summarize_model_results(results: List[Dict[str, Any]]) -> Dict[str, Any]:
     models = [model_entry(item) for item in results]
-    available = [item for item in results if item.get("available") and isinstance(item.get("ai_probability", item.get("fake_probability")), (int, float))]
+    available = [item for item in results if item.get("available") and _score_of(item) is not None]
+    agreement = model_agreement(models)
     if not available:
         reason = next((item.get("reason") for item in results if item.get("reason")), None)
         payload = unavailable_result(
@@ -56,18 +82,25 @@ def summarize_model_results(results: List[Dict[str, Any]]) -> Dict[str, Any]:
             configured=any(item.get("configured") for item in results),
         )
         payload["models"] = models
+        payload["agreement"] = "unavailable"
         return payload
 
-    # Keep the strongest available AI score for verdicting, but never hide the others.
-    best = max(
-        available,
-        key=lambda item: float(item.get("ai_probability", item.get("fake_probability") or 0.0)),
-    )
-    summary = dict(best)
+    # Keep each model visible. Use the median available score rather than hiding
+    # disagreement behind a single blended or max number.
+    scores = sorted(_score_of(item) or 0.0 for item in available)
+    mid = len(scores) // 2
+    median = scores[mid] if len(scores) % 2 else (scores[mid - 1] + scores[mid]) / 2.0
+    representative = min(available, key=lambda item: abs((_score_of(item) or 0.0) - median))
+    summary = dict(representative)
+    summary["ai_probability"] = round(float(median), 4)
+    summary["fake_probability"] = round(float(median), 4)
     summary["models"] = models
-    summary["provider"] = "ensemble" if len(models) > 1 else best.get("provider")
+    summary["agreement"] = agreement
+    summary["provider"] = "ensemble" if len(models) > 1 else representative.get("provider")
     if len(models) > 1:
         names = ", ".join(str(item.get("model_name") or item.get("provider")) for item in models)
         summary["model_name"] = names
         summary["reason"] = None
+        if agreement == "disagree":
+            summary["prediction"] = "disagree"
     return summary

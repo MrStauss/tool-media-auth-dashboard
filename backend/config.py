@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from typing import Any, Dict
 
 from dotenv import load_dotenv
 
@@ -35,10 +36,13 @@ TWILIO_CONTENT_SID = os.getenv("TWILIO_CONTENT_SID", "")
 PUBLIC_APP_URL = os.getenv("PUBLIC_APP_URL", "http://localhost:5173").rstrip("/")
 API_URL = os.getenv("API_URL", "http://localhost:8000").rstrip("/")
 
-# ELA is probabilistic. Only extreme JPEG recompression error counts as a strong signal.
+# ELA is compression/re-save context only. It never escalates a verdict by itself.
 ELA_STRONG_SCORE = float(os.getenv("ELA_STRONG_SCORE", "0.45"))
 DETECTOR_FAKE_THRESHOLD = float(os.getenv("DETECTOR_FAKE_THRESHOLD", "0.80"))
 DETECTOR_COMBINED_THRESHOLD = float(os.getenv("DETECTOR_COMBINED_THRESHOLD", "0.65"))
+# Video ML escalation requires temporal persistence across sampled frames.
+VIDEO_HIGH_SCORE_MIN_FRAMES = 2
+VIDEO_HIGH_SCORE_MIN_RATIO = 0.40
 
 DETECTOR_DISCLAIMER = "Probabilistic — verify source"
 DEFAULT_HF_DETECTOR_MODEL = "Ateeqq/ai-vs-human-image-detector"
@@ -120,6 +124,85 @@ def onnx_normalization() -> str:
 def onnx_resize_mode() -> str:
     value = _env("ONNX_RESIZE_MODE", "bilinear").lower() or "bilinear"
     return value if value in VALID_ONNX_RESIZE_MODES else "bilinear"
+
+
+def onnx_models_json() -> str:
+    return _env("ONNX_MODELS_JSON")
+
+
+def onnx_models_config_path() -> str:
+    return _env("ONNX_MODELS_CONFIG")
+
+
+def _normalize_onnx_model_entry(raw: Any, index: int) -> Dict[str, Any]:
+    if not isinstance(raw, dict):
+        raise ValueError(f"ONNX model config #{index} must be an object")
+    path = str(raw.get("path") or "").strip()
+    if not path:
+        raise ValueError(f"ONNX model config #{index} is missing path")
+    name = str(raw.get("name") or Path(path).name).strip() or Path(path).name
+    try:
+        ai_class_index = int(raw.get("ai_class_index", onnx_ai_class_index()))
+    except (TypeError, ValueError):
+        ai_class_index = onnx_ai_class_index()
+    try:
+        input_size = int(raw.get("input_size", onnx_input_size()))
+    except (TypeError, ValueError):
+        input_size = onnx_input_size()
+    if input_size <= 0:
+        input_size = onnx_input_size()
+    normalization = str(raw.get("normalization") or onnx_normalization()).strip().lower() or "imagenet"
+    if normalization not in VALID_ONNX_NORMALIZATION:
+        normalization = "imagenet"
+    input_layout = str(raw.get("input_layout") or onnx_input_layout()).strip().lower() or "auto"
+    if input_layout not in VALID_ONNX_INPUT_LAYOUTS:
+        input_layout = "auto"
+    resize_mode = str(raw.get("resize_mode") or onnx_resize_mode()).strip().lower() or "bilinear"
+    if resize_mode not in VALID_ONNX_RESIZE_MODES:
+        resize_mode = "bilinear"
+    return {
+        "name": name,
+        "path": path,
+        "ai_class_index": ai_class_index,
+        "input_size": input_size,
+        "normalization": normalization,
+        "input_layout": input_layout,
+        "resize_mode": resize_mode,
+    }
+
+
+def load_onnx_model_configs() -> list[Dict[str, Any]]:
+    """Load multi-ONNX configs from ONNX_MODELS_JSON or ONNX_MODELS_CONFIG.
+
+    Returns an empty list when neither is set so DETECTOR_MODEL_PATH stays
+    the single-model backwards-compatible path.
+    """
+    import json
+
+    payload = None
+    raw_json = onnx_models_json()
+    config_path = onnx_models_config_path()
+    if raw_json:
+        payload = json.loads(raw_json)
+    elif config_path:
+        path = Path(config_path)
+        if not path.is_file():
+            raise FileNotFoundError(f"ONNX_MODELS_CONFIG file was not found: {config_path}")
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    if payload is None:
+        return []
+    if isinstance(payload, dict) and isinstance(payload.get("models"), list):
+        payload = payload["models"]
+    if not isinstance(payload, list):
+        raise ValueError("ONNX multi-model config must be a JSON array of model objects")
+    return [_normalize_onnx_model_entry(item, index) for index, item in enumerate(payload)]
+
+
+def onnx_models_configured() -> bool:
+    try:
+        return bool(load_onnx_model_configs())
+    except Exception:
+        return bool(onnx_models_json() or onnx_models_config_path())
 
 
 def scan_cache_db_path() -> Path:

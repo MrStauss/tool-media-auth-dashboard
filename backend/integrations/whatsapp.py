@@ -93,16 +93,21 @@ class WhatsAppIntegration:
         return result
 
     def _format_result_message(self, result: dict) -> str:
-        score = result.get("trust_score", 0)
+        score = result.get("trust_score")
+        calibrated = bool(result.get("calibrated"))
         verdict = result.get("verdict", "Unverified / Inconclusive")
         evidence = result.get("evidence") or (result.get("details") or {}).get("evidence") or []
         scan_id = result.get("id", "")
         report_url = f"{PUBLIC_APP_URL}/scans/{scan_id}" if scan_id else PUBLIC_APP_URL
         bullets = "\n".join(f"• {item}" for item in evidence[:4]) or "• No evidence bullets were produced."
+        if calibrated and isinstance(score, (int, float)):
+            score_line = f"*Trust Score:* {score}/100\n\n"
+        else:
+            score_line = "*Trust Score:* uncalibrated (categorical verdict only)\n\n"
         return (
             f"*Analysis Complete*\n\n"
             f"*Verdict:* {verdict}\n"
-            f"*Trust Score:* {score}/100\n\n"
+            f"{score_line}"
             f"*Why we labeled it this way:*\n{bullets}\n\n"
             f"View detailed report: {report_url}"
         )

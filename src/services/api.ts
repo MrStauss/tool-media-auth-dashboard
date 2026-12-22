@@ -30,9 +30,19 @@ export interface MetadataDetails {
   stripped?: boolean | null;
 }
 
+export interface FrequencyDetails {
+  available?: boolean | null;
+  high_freq_ratio?: number | null;
+  spectral_peak_score?: number | null;
+  flag?: boolean | null;
+  note?: string | null;
+  supporting_only?: boolean | null;
+}
+
 export interface ForensicDetails {
   ela_score?: number | null;
   ela_probabilistic?: boolean | null;
+  ela_supporting_only?: boolean | null;
   detector_available?: boolean | null;
   detector_reason?: string | null;
   detector_provider?: string | null;
@@ -40,6 +50,8 @@ export interface ForensicDetails {
   ai_probability?: number | null;
   confidence_band?: string | null;
   disclaimer?: string | null;
+  agreement?: string | null;
+  frequency?: FrequencyDetails | null;
 }
 
 export interface AiDisclosureDetails {
@@ -65,6 +77,7 @@ export interface DetectorDetails {
   disclaimer?: string | null;
   reason?: string | null;
   models?: ModelResult[] | null;
+  agreement?: string | null;
 }
 
 export interface ModelResult {
@@ -87,11 +100,26 @@ export interface CacheDetails {
   cached_at?: string | null;
 }
 
+export interface VideoFrameScore {
+  index?: number;
+  timestamp_sec?: number | null;
+  ai_probability?: number | null;
+}
+
 export interface VideoDetails {
   frames_sampled?: number | null;
   highest_ai_probability?: number | null;
+  max_ai_probability?: number | null;
   median_ai_probability?: number | null;
   decode_error?: string | null;
+  temporal_persistence?: boolean | null;
+  single_frame_spike?: boolean | null;
+  high_score_frames?: {
+    count?: number | null;
+    ratio?: number | null;
+    threshold?: number | null;
+  } | null;
+  per_frame_scores?: VideoFrameScore[];
   frames?: Array<{
     index?: number;
     timestamp_sec?: number | null;
@@ -99,6 +127,24 @@ export interface VideoDetails {
     ai_probability?: number | null;
     confidence_band?: string | null;
   }>;
+}
+
+export interface EvidenceTrack {
+  status?: string | null;
+  summary?: string | null;
+  signals?: string[];
+  note?: string | null;
+  detector?: Record<string, unknown> | null;
+  ela?: Record<string, unknown> | null;
+  frequency?: FrequencyDetails | null;
+  video?: VideoDetails | null;
+}
+
+export interface EvidenceTracks {
+  provenance?: EvidenceTrack | null;
+  digital_forensics?: EvidenceTrack | null;
+  physical_consistency?: EvidenceTrack | null;
+  audio?: EvidenceTrack | null;
 }
 
 export interface AnalysisDetails {
@@ -117,13 +163,18 @@ export interface AnalysisDetails {
   heatmap_base64?: string | null;
   source_url?: string | null;
   error?: string | null;
+  evidence_tracks?: EvidenceTracks | null;
+  frequency?: FrequencyDetails | null;
+  agreement?: string | null;
+  calibrated?: boolean | null;
 }
 
 export interface AnalysisResponse {
   id: string;
   filename: string;
   status: ScanStatus;
-  trust_score: number;
+  trust_score: number | null;
+  calibrated?: boolean | null;
   verdict: string;
   confidence: string;
   metadata_score: number;
@@ -140,6 +191,9 @@ export interface AnalysisResponse {
   source_url?: string | null;
   video?: VideoDetails | null;
   message?: string | null;
+  agreement?: string | null;
+  evidence_tracks?: EvidenceTracks | null;
+  frequency?: FrequencyDetails | null;
 }
 
 export interface ScanHistoryItem {
@@ -375,7 +429,7 @@ export function detectorEnableHint(detector: DetectorDetails | null | undefined)
   }
   return (
     detector?.reason ||
-    'No ML detector is configured yet. Set HF_API_TOKEN for Hugging Face Inference, or DETECTOR_MODEL_PATH for a local ONNX model.'
+    'No ML detector is configured yet. Set HF_API_TOKEN for Hugging Face Inference, DETECTOR_MODEL_PATH for a local ONNX model, or ONNX_MODELS_JSON for a local multi-model ensemble.'
   );
 }
 
@@ -389,6 +443,24 @@ export function evidenceBullets(result: AnalysisResponse): string[] {
 
 export function modelResults(result: AnalysisResponse): ModelResult[] {
   return result.models || result.details?.models || result.details?.detector?.models || [];
+}
+
+export function agreementLabel(result: AnalysisResponse): string | null {
+  return result.agreement || result.details?.agreement || result.details?.detector?.agreement || result.details?.forensic?.agreement || null;
+}
+
+export function evidenceTracks(result: AnalysisResponse): EvidenceTracks | null {
+  return result.evidence_tracks || result.details?.evidence_tracks || null;
+}
+
+export function frequencyDetails(result: AnalysisResponse): FrequencyDetails | null {
+  return (
+    result.frequency ||
+    result.details?.frequency ||
+    result.details?.forensic?.frequency ||
+    result.details?.evidence_tracks?.digital_forensics?.frequency ||
+    null
+  );
 }
 
 export function isHttpUrl(value: string): boolean {

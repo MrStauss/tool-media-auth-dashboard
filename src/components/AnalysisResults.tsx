@@ -13,12 +13,15 @@ import {
 } from 'lucide-react';
 import { useMemo, useState, type ReactNode } from 'react';
 import { buildEvidenceReport, buildPlainTextSummary, presentVerdict } from '../lib/verdict';
-import type { AnalysisResponse } from '../services/api';
+import type { AnalysisResponse, EvidenceTrack } from '../services/api';
 import {
+  agreementLabel,
   cacheBadgeLabel,
   detectorEnableHint,
   evidenceBullets,
+  evidenceTracks,
   externalVerifyLinks,
+  frequencyDetails,
   modelResults,
 } from '../services/api';
 
@@ -66,6 +69,46 @@ function display(value: string | number | null | undefined, fallback = 'Not repo
   return String(value);
 }
 
+const TRACK_LABELS: Record<string, string> = {
+  provenance: 'Provenance',
+  digital_forensics: 'Digital Forensics',
+  physical_consistency: 'Physical Consistency',
+  audio: 'Audio',
+};
+
+function trackTone(status: string | null | undefined): string {
+  if (!status || status === 'not_configured' || status === 'missing' || status === 'unavailable') {
+    return 'border-slate-200 bg-slate-50 text-slate-700';
+  }
+  if (status === 'verified_origin') return 'border-emerald-200 bg-emerald-50 text-emerald-900';
+  if (status === 'disclosed_ai' || status === 'ml_signal' || status === 'persistent_ml_signal') {
+    return 'border-amber-200 bg-amber-50 text-amber-950';
+  }
+  if (status === 'single_frame_spike' || status === 'model_disagreement' || status === 'inconclusive') {
+    return 'border-slate-300 bg-white text-slate-800';
+  }
+  return 'border-slate-200 bg-white text-slate-800';
+}
+
+function formatTrackStatus(status: string): string {
+  return status
+    .replaceAll('_', ' ')
+    .replace(/\bai\b/gi, 'AI')
+    .replace(/\b\w/g, (char) => char.toUpperCase());
+}
+
+function formatAgreement(value: string | null): string | null {
+  if (!value) return null;
+  const labels: Record<string, string> = {
+    agree_ai: 'Models agree: AI',
+    agree_human: 'Models agree: human',
+    disagree: 'Models disagree',
+    single_model: 'Single model',
+    unavailable: 'Models unavailable',
+  };
+  return labels[value] || value;
+}
+
 export function AnalysisResults({
   result,
   previewUrl,
@@ -102,6 +145,17 @@ export function AnalysisResults({
           : null;
   const models = modelResults(result);
   const video = result.video || result.details?.video;
+  const tracks = evidenceTracks(result);
+  const frequency = frequencyDetails(result);
+  const agreement = formatAgreement(agreementLabel(result));
+  const frameScores =
+    video?.per_frame_scores ||
+    video?.frames?.map((frame) => ({
+      index: frame.index,
+      timestamp_sec: frame.timestamp_sec,
+      ai_probability: frame.ai_probability,
+    })) ||
+    [];
   const sourceUrl = result.source_url || result.details?.source_url;
   const externalLinks = externalVerifyLinks(sourceUrl);
   const highlightExternal =
@@ -155,6 +209,7 @@ export function AnalysisResults({
             <p className="font-medium text-slate-800 break-words">{result.filename}</p>
             <p className="break-words">Scan {result.id}</p>
             <p>Confidence: {result.confidence}</p>
+            <p>Trust score: {result.calibrated && typeof result.trust_score === 'number' ? result.trust_score : 'Uncalibrated'}</p>
             {cacheLabel ? (
               <p className="mt-2 inline-flex rounded-full bg-slate-800 px-3 py-1 text-xs font-semibold text-white">
                 {cacheLabel}
@@ -163,6 +218,24 @@ export function AnalysisResults({
           </div>
         </div>
       </div>
+
+      {tracks ? (
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          {(['provenance', 'digital_forensics', 'physical_consistency', 'audio'] as const).map((key) => {
+            const track: EvidenceTrack | null | undefined = tracks[key];
+            const status = track?.status || 'not_configured';
+            return (
+              <article key={key} className={`rounded-2xl border p-3 sm:p-4 ${trackTone(status)}`}>
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                  {TRACK_LABELS[key]}
+                </p>
+                <p className="mt-1 text-sm font-semibold">{formatTrackStatus(status)}</p>
+                <p className="mt-2 text-xs leading-relaxed sm:text-sm">{track?.summary || track?.note || 'No details reported.'}</p>
+              </article>
+            );
+          })}
+        </div>
+      ) : null}
 
       <div className="grid gap-5 lg:grid-cols-2">
         <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5">
@@ -208,9 +281,9 @@ export function AnalysisResults({
             )}
           </div>
           <p className="mt-3 text-xs sm:text-sm leading-relaxed text-slate-600">
-            ELA is a probabilistic visual aid, not proof. Bright regions can appear after ordinary
-            re-saving, screenshots, or compression, and a quiet heatmap does not prove media is
-            authentic.
+            ELA is compression/re-save context, not proof of AI. Bright regions can appear after ordinary
+            re-saving, screenshots, or social-media recompression, and a quiet heatmap does not prove
+            media is authentic.
           </p>
           {!heatmap ? (
             <p className="mt-2 text-xs text-slate-500">No ELA heatmap was returned for this scan.</p>
@@ -276,7 +349,20 @@ export function AnalysisResults({
 
       {models.length > 0 ? (
         <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5">
-          <h3 className="font-semibold text-slate-900">Detector models</h3>
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+            <h3 className="font-semibold text-slate-900">Detector models</h3>
+            {agreement ? (
+              <span
+                className={`inline-flex w-fit rounded-full px-3 py-1 text-xs font-semibold ${
+                  agreementLabel(result) === 'disagree'
+                    ? 'bg-amber-100 text-amber-950'
+                    : 'bg-slate-100 text-slate-800'
+                }`}
+              >
+                {agreement}
+              </span>
+            ) : null}
+          </div>
           <p className="mt-1 text-sm text-slate-600">
             Each model is shown separately so agreement and disagreement stay visible.
           </p>
@@ -302,10 +388,49 @@ export function AnalysisResults({
         <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5">
           <h3 className="font-semibold text-slate-900">Video frame summary</h3>
           <p className="mt-2 text-sm text-slate-700">
-            Sampled {video.frames_sampled ?? 0} frame(s). Highest AI probability{' '}
-            {typeof video.highest_ai_probability === 'number' ? video.highest_ai_probability.toFixed(2) : 'n/a'};
-            median {typeof video.median_ai_probability === 'number' ? video.median_ai_probability.toFixed(2) : 'n/a'}.
+            Sampled {video.frames_sampled ?? 0} frame(s). Median AI probability{' '}
+            {typeof video.median_ai_probability === 'number' ? video.median_ai_probability.toFixed(2) : 'n/a'};
+            max{' '}
+            {typeof (video.max_ai_probability ?? video.highest_ai_probability) === 'number'
+              ? Number(video.max_ai_probability ?? video.highest_ai_probability).toFixed(2)
+              : 'n/a'}
+            . {video.high_score_frames?.count ?? 0} of {video.frames_sampled ?? 0} frames flagged.
           </p>
+          {video.single_frame_spike ? (
+            <p className="mt-2 text-sm text-amber-800">
+              A single sampled frame spiked while the others stayed low. Inspect that frame; this is not
+              treated as persistent AI evidence.
+            </p>
+          ) : null}
+          {frameScores.length > 0 ? (
+            <div className="mt-4 flex h-16 items-end gap-1" aria-label="Per-frame AI probability bars">
+              {frameScores.map((frame, index) => {
+                const probability = frame.ai_probability;
+                const scored = typeof probability === 'number';
+                const score = scored ? probability : 0;
+                const heightPx = scored ? Math.max(8, Math.round(score * 64)) : 8;
+                return (
+                  <div
+                    key={`${frame.index ?? index}-${frame.timestamp_sec ?? index}`}
+                    className="flex h-16 min-w-0 flex-1 flex-col justify-end"
+                  >
+                    <div
+                      className={`w-full rounded-t ${
+                        scored ? (score >= 0.8 ? 'bg-red-500' : 'bg-slate-500') : 'bg-slate-300'
+                      }`}
+                      style={{ height: `${heightPx}px` }}
+                      title={`Frame ${frame.index ?? index}: ${scored ? score.toFixed(2) : 'n/a'}`}
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          ) : null}
+          {frameScores.length > 0 && frameScores.every((frame) => typeof frame.ai_probability !== 'number') ? (
+            <p className="mt-2 text-xs text-slate-500">
+              Per-frame bars stay visible even when no ML detector is configured. Scores are n/a until a detector is enabled.
+            </p>
+          ) : null}
           {video.decode_error ? <p className="mt-2 text-sm text-amber-800">{video.decode_error}</p> : null}
         </div>
       ) : null}
@@ -394,7 +519,32 @@ export function AnalysisResults({
                     : 'Not reported'
                 }
               />
-              <DetailRow label="ELA treated as proof" value="No — probabilistic only" />
+              <DetailRow label="ELA treated as proof" value="No — compression/re-save context only" />
+              <DetailRow
+                label="FFT available"
+                value={yesNo(frequency?.available)}
+              />
+              <DetailRow
+                label="FFT high-frequency ratio"
+                value={
+                  typeof frequency?.high_freq_ratio === 'number'
+                    ? frequency.high_freq_ratio.toFixed(3)
+                    : 'Not reported'
+                }
+              />
+              <DetailRow
+                label="FFT spectral peak score"
+                value={
+                  typeof frequency?.spectral_peak_score === 'number'
+                    ? frequency.spectral_peak_score.toFixed(3)
+                    : 'Not reported'
+                }
+              />
+              <DetailRow label="FFT flag" value={frequency?.flag ? 'Supporting signal' : 'No strong spectral flag'} />
+              <p className="text-slate-600">
+                {frequency?.note ||
+                  'FFT frequency metrics are supporting Digital Forensics context, not proof of AI.'}
+              </p>
               <DetailRow
                 label="ML detector available"
                 value={yesNo(forensic?.detector_available ?? detector?.available)}

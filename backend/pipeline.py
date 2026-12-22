@@ -6,8 +6,9 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
 from analyzers.deepfake_detector import Detector, get_detector
-from analyzers.detectors.ensemble import model_entry
+from analyzers.detectors.ensemble import model_agreement, model_entry
 from analyzers.ela_analyzer import ELAAnalyzer
+from analyzers.forensics.frequency import analyze_frequency, analyze_frequency_frames
 from analyzers.metadata_analyzer import MetadataAnalyzer
 from analyzers.provenance import read_c2pa
 from analyzers.video_analyzer import (
@@ -16,9 +17,10 @@ from analyzers.video_analyzer import (
     sample_keyframes,
     write_temp_video,
 )
+from config import DETECTOR_FAKE_THRESHOLD
 from scan_cache import cache_metadata, compute_hashes, lookup, store
 from upload_safety import validate_image_bytes, validate_media_bytes
-from verdict import decide_verdict
+from verdict import decide_verdict, video_ml_persistent, video_single_frame_spike
 
 _metadata = MetadataAnalyzer()
 _ela = ELAAnalyzer()
@@ -30,10 +32,49 @@ async def _run_detector(detector: Detector, data: bytes) -> Dict[str, Any]:
         result = await async_analyze(data)
     else:
         result = detector.analyze_bytes(data)
+    result = dict(result)
     if "models" not in result:
-        result = dict(result)
         result["models"] = [model_entry(result)]
+    if "agreement" not in result:
+        result["agreement"] = model_agreement(result.get("models") or [])
     return result
+
+
+def _temporal_summary(frame_reports: List[Dict[str, Any]], probabilities: List[float]) -> Dict[str, Any]:
+    aggregated = aggregate_probabilities(probabilities)
+    per_frame_scores = [
+        {
+            "index": report.get("index"),
+            "timestamp_sec": report.get("timestamp_sec"),
+            "ai_probability": report.get("ai_probability"),
+        }
+        for report in frame_reports
+    ]
+    high_frames = [
+        item
+        for item in per_frame_scores
+        if isinstance(item.get("ai_probability"), (int, float))
+        and float(item["ai_probability"]) >= DETECTOR_FAKE_THRESHOLD
+    ]
+    sampled = len(frame_reports)
+    scored = len([item for item in per_frame_scores if isinstance(item.get("ai_probability"), (int, float))])
+    count = len(high_frames)
+    ratio = (count / scored) if scored else 0.0
+    summary = {
+        "frames_sampled": sampled,
+        "per_frame_scores": per_frame_scores,
+        "median_ai_probability": aggregated["median"],
+        "max_ai_probability": aggregated["highest"],
+        "highest_ai_probability": aggregated["highest"],
+        "high_score_frames": {
+            "count": count,
+            "ratio": round(ratio, 4),
+            "threshold": DETECTOR_FAKE_THRESHOLD,
+        },
+    }
+    summary["temporal_persistence"] = video_ml_persistent(summary)
+    summary["single_frame_spike"] = video_single_frame_spike(summary)
+    return summary
 
 
 async def analyze_image_bytes(
@@ -46,6 +87,7 @@ async def analyze_image_bytes(
     c2pa = read_c2pa(data, mime_type=mime_type)
     metadata = await _metadata.analyze(data, mime_type=mime_type)
     ela = _ela.analyze_bytes(data)
+    frequency = analyze_frequency(data)
     active_detector = detector or get_detector()
     detector_result = await _run_detector(active_detector, data)
     verdict = decide_verdict(
@@ -54,9 +96,13 @@ async def analyze_image_bytes(
         ela=ela,
         detector=detector_result,
         mime_type=mime_type,
+        frequency=frequency,
+        media_type="image",
     )
     details = dict(verdict.get("details") or {})
     details["models"] = detector_result.get("models") or []
+    details["frequency"] = frequency
+    details["agreement"] = detector_result.get("agreement")
     verdict["details"] = details
     return {
         "filename": filename,
@@ -69,6 +115,8 @@ async def analyze_image_bytes(
         "ela": {k: v for k, v in ela.items() if k != "heatmap_base64"},
         "detector": detector_result,
         "models": detector_result.get("models") or [],
+        "agreement": detector_result.get("agreement"),
+        "frequency": frequency,
         "heatmap_base64": ela.get("heatmap_base64"),
     }
 
@@ -115,9 +163,11 @@ async def analyze_video_bytes(
         probabilities: List[float] = []
         heatmaps: List[str] = []
         model_buckets: Dict[str, List[float]] = {}
+        frame_jpegs: List[bytes] = []
 
         for frame in frames:
             jpeg = frame["jpeg_bytes"]
+            frame_jpegs.append(jpeg)
             ela = _ela.analyze_bytes(jpeg)
             detector_result = await _run_detector(active_detector, jpeg)
             if isinstance(ela.get("ela_score"), (int, float)):
@@ -139,17 +189,19 @@ async def analyze_video_bytes(
                     "ai_probability": prob if isinstance(prob, (int, float)) else None,
                     "confidence_band": detector_result.get("confidence_band"),
                     "models": detector_result.get("models") or [],
+                    "agreement": detector_result.get("agreement"),
                 }
             )
 
-        aggregated = aggregate_probabilities(probabilities)
-        highest = aggregated["highest"]
+        temporal = _temporal_summary(frame_reports, probabilities)
+        frequency = analyze_frequency_frames(frame_jpegs) if frame_jpegs else analyze_frequency(b"")
         detector_summary: Dict[str, Any]
-        if highest is None:
+        if temporal["median_ai_probability"] is None:
             detector_summary = await _run_detector(active_detector, frames[0]["jpeg_bytes"]) if frames else {
                 "available": False,
                 "reason": decode_error or "No frames could be sampled, so no ML score was produced.",
                 "models": [],
+                "agreement": "unavailable",
             }
             if not frames:
                 detector_summary = {
@@ -162,29 +214,28 @@ async def analyze_video_bytes(
                     "confidence_band": None,
                     "reason": decode_error or "No frames could be sampled, so no ML score was produced.",
                     "models": [],
+                    "agreement": "unavailable",
                     "disclaimer": "Probabilistic — verify source",
                 }
         else:
-            # Use the strongest frame-level ensemble result as the video summary.
-            strongest = max(
-                frame_reports,
-                key=lambda item: item["ai_probability"] if isinstance(item["ai_probability"], (int, float)) else -1,
-            )
+            median = float(temporal["median_ai_probability"])
             detector_summary = {
                 "available": True,
                 "configured": True,
                 "provider": "video-ensemble",
                 "model_name": "sampled-frames",
-                "prediction": "ai" if highest >= 0.5 else "human",
-                "ai_probability": round(float(highest), 4),
-                "fake_probability": round(float(highest), 4),
-                "median_ai_probability": round(float(aggregated["median"]), 4) if aggregated["median"] is not None else None,
-                "confidence_band": strongest.get("confidence_band"),
+                "prediction": "ai" if median >= 0.5 else "human",
+                "ai_probability": round(median, 4),
+                "fake_probability": round(median, 4),
+                "median_ai_probability": round(median, 4),
+                "max_ai_probability": round(float(temporal["max_ai_probability"]), 4)
+                if temporal["max_ai_probability"] is not None
+                else None,
+                "confidence_band": None,
                 "disclaimer": "Probabilistic — verify source",
                 "reason": None,
                 "models": [],
             }
-            # Rebuild per-model summary from frame maxima so disagreement stays visible.
             rebuilt = []
             seen = set()
             for report in frame_reports:
@@ -196,10 +247,13 @@ async def analyze_video_bytes(
                     values = model_buckets.get(key) or []
                     entry = dict(model)
                     if values:
-                        entry["ai_probability"] = round(max(values), 4)
-                        entry["median_ai_probability"] = round(aggregate_probabilities(values)["median"] or 0.0, 4)
+                        stats = aggregate_probabilities(values)
+                        entry["ai_probability"] = round(float(stats["median"] or 0.0), 4)
+                        entry["median_ai_probability"] = round(float(stats["median"] or 0.0), 4)
+                        entry["max_ai_probability"] = round(float(stats["highest"] or 0.0), 4)
                     rebuilt.append(entry)
             detector_summary["models"] = rebuilt
+            detector_summary["agreement"] = model_agreement(rebuilt)
             if rebuilt:
                 detector_summary["provider"] = "ensemble" if len(rebuilt) > 1 else rebuilt[0].get("provider")
                 detector_summary["model_name"] = ", ".join(
@@ -211,44 +265,55 @@ async def analyze_video_bytes(
             "median_ela_score": aggregate_probabilities(ela_scores)["median"] if ela_scores else None,
             "suspicious_regions": [],
             "probabilistic": True,
-            "note": "ELA was run on sampled video frames and is not proof of manipulation.",
+            "supporting_only": True,
+            "note": (
+                "ELA was run on sampled video frames as compression/re-save context. "
+                "It is not proof of manipulation or AI generation."
+            ),
         }
         if decode_error:
             ela_summary["error"] = decode_error
 
-        verdict = decide_verdict(
-            c2pa=c2pa,
-            metadata=metadata,
-            ela=ela_summary,
-            detector=detector_summary,
-            mime_type="image/jpeg",
-        )
-        evidence = list(verdict.get("evidence") or [])
-        evidence.insert(
-            0,
-            f"Sampled {len(frame_reports)} video frame(s) for ELA and detector checks."
-            if frame_reports
-            else (decode_error or "No video frames could be sampled."),
-        )
-        if aggregated["highest"] is not None:
-            evidence.append(
-                f"Highest sampled-frame AI probability {aggregated['highest']:.2f}; "
-                f"median {aggregated['median']:.2f}. Probabilistic — verify source."
-            )
-        verdict["evidence"] = list(dict.fromkeys(evidence))
-        verdict["why"] = verdict["evidence"]
-        details = dict(verdict.get("details") or {})
-        details["models"] = detector_summary.get("models") or []
-        details["video"] = {
-            "frames_sampled": len(frame_reports),
-            "highest_ai_probability": aggregated["highest"],
-            "median_ai_probability": aggregated["median"],
+        video_payload = {
+            **temporal,
             "decode_error": decode_error,
             "frames": [
                 {k: v for k, v in report.items() if k != "jpeg_bytes"}
                 for report in frame_reports
             ],
         }
+        verdict = decide_verdict(
+            c2pa=c2pa,
+            metadata=metadata,
+            ela=ela_summary,
+            detector=detector_summary,
+            mime_type="image/jpeg",
+            frequency=frequency,
+            video=video_payload,
+            media_type="video",
+        )
+        evidence = list(verdict.get("evidence") or [])
+        evidence.insert(
+            0,
+            f"Sampled {len(frame_reports)} video frame(s) for ELA, FFT, and detector checks."
+            if frame_reports
+            else (decode_error or "No video frames could be sampled."),
+        )
+        if temporal["median_ai_probability"] is not None:
+            high = temporal["high_score_frames"]
+            evidence.append(
+                f"Video persistence summary: median AI probability {temporal['median_ai_probability']:.2f}; "
+                f"max {temporal['max_ai_probability']:.2f}; "
+                f"{high['count']} of {temporal['frames_sampled']} frames flagged. "
+                "Probabilistic — verify source."
+            )
+        verdict["evidence"] = list(dict.fromkeys(evidence))
+        verdict["why"] = verdict["evidence"]
+        details = dict(verdict.get("details") or {})
+        details["models"] = detector_summary.get("models") or []
+        details["video"] = video_payload
+        details["frequency"] = frequency
+        details["agreement"] = detector_summary.get("agreement")
         verdict["details"] = details
         return {
             "filename": filename,
@@ -261,6 +326,8 @@ async def analyze_video_bytes(
             "ela": ela_summary,
             "detector": detector_summary,
             "models": detector_summary.get("models") or [],
+            "agreement": detector_summary.get("agreement"),
+            "frequency": frequency,
             "heatmap_base64": heatmaps[0] if heatmaps else None,
             "video": details["video"],
         }

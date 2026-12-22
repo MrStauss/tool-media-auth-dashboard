@@ -43,13 +43,28 @@ class OnnxDetector:
         *,
         ai_class_index: Optional[int] = None,
         input_size: Optional[int] = None,
+        name: Optional[str] = None,
+        normalization: Optional[str] = None,
+        input_layout: Optional[str] = None,
+        resize_mode: Optional[str] = None,
     ):
         raw_path = model_path if model_path is not None else detector_model_path()
         self.model_path = Path(raw_path) if raw_path else Path()
         self.ai_class_index = onnx_ai_class_index() if ai_class_index is None else ai_class_index
         self.input_size = onnx_input_size() if input_size is None else input_size
+        self.display_name = (name or "").strip() or None
+        self.normalization = (normalization or onnx_normalization()).strip().lower() or "imagenet"
+        self.input_layout = (input_layout or onnx_input_layout()).strip().lower() or "auto"
+        self.resize_mode = (resize_mode or onnx_resize_mode()).strip().lower() or "bilinear"
         self._session = None
         self._load_error: Optional[str] = None
+
+    def _model_name(self) -> Optional[str]:
+        if self.display_name:
+            return self.display_name
+        if str(self.model_path) and str(self.model_path) not in {".", ""}:
+            return self.model_path.name
+        return None
 
     def is_available(self) -> bool:
         return self._ensure_session() is not None
@@ -61,7 +76,7 @@ class OnnxDetector:
                 self._load_error or "Local ONNX detector is unavailable. No ML score was produced.",
                 provider=self.provider,
                 configured=True,
-                model_name=str(self.model_path) if str(self.model_path) else None,
+                model_name=self._model_name() or (str(self.model_path) if str(self.model_path) else None),
             )
         try:
             tensor, input_name = self._prepare_input(session, data)
@@ -72,11 +87,11 @@ class OnnxDetector:
                 f"Local ONNX detector failed while scoring the image: {exc}. No ML score was produced.",
                 provider=self.provider,
                 configured=True,
-                model_name=self.model_path.name,
+                model_name=self._model_name(),
             )
         return scored_result(
             provider=self.provider,
-            model_name=self.model_path.name,
+            model_name=self._model_name() or self.model_path.name,
             ai_probability=probability,
         )
 
@@ -91,6 +106,8 @@ class OnnxDetector:
         if not str(self.model_path) or str(self.model_path) in {".", ""}:
             self._load_error = (
                 "ONNX detector is selected but DETECTOR_MODEL_PATH is empty. No ML score was produced."
+                if not self.display_name
+                else f"ONNX model {self.display_name} has an empty path. No ML score was produced."
             )
             return None
         if not self.model_path.is_file():
@@ -124,11 +141,11 @@ class OnnxDetector:
         height, width, channels_first = _input_geometry(
             spec.shape,
             self.input_size,
-            layout=onnx_input_layout(),
+            layout=self.input_layout,
         )
-        image = image.resize((width, height), _resize_filter(onnx_resize_mode()))
+        image = image.resize((width, height), _resize_filter(self.resize_mode))
         array = np.asarray(image, dtype=np.float32) / 255.0
-        array = _normalize_pixels(array, onnx_normalization())
+        array = _normalize_pixels(array, self.normalization)
         if channels_first:
             array = np.transpose(array, (2, 0, 1))
         tensor = np.expand_dims(array, axis=0).astype(np.float32)
