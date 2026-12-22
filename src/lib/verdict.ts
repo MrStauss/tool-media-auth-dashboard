@@ -93,6 +93,10 @@ export function buildEvidenceReport(result: AnalysisResponse): Record<string, un
     confidence: result.confidence,
     mime_type: result.mime_type ?? null,
     created_at: result.created_at,
+    trust_score: result.trust_score,
+    calibrated: Boolean(result.calibrated),
+    agreement: result.agreement ?? result.details?.agreement ?? null,
+    evidence_tracks: result.evidence_tracks ?? result.details?.evidence_tracks ?? null,
     evidence: evidenceBullets(result),
     details: detailsWithoutHeatmap,
     notes: {

@@ -42,6 +42,7 @@ def unavailable_result(
         "confidence_band": None,
         "disclaimer": DETECTOR_DISCLAIMER,
         "reason": reason,
+        "agreement": "unavailable",
     }
 
 
@@ -69,6 +70,7 @@ def scored_result(
         "confidence_band": band,
         "disclaimer": DETECTOR_DISCLAIMER,
         "reason": None,
+        "agreement": "single_model",
     }
     if extra:
         payload.update(extra)

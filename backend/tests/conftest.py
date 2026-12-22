@@ -94,6 +94,8 @@ def _reload_app(monkeypatch, upload_dir: Path, cache_db: Path, max_upload_bytes:
     monkeypatch.delenv("HF_TOKEN", raising=False)
     monkeypatch.delenv("HF_DETECTOR_MODELS", raising=False)
     monkeypatch.delenv("DETECTOR_MODEL_PATH", raising=False)
+    monkeypatch.delenv("ONNX_MODELS_JSON", raising=False)
+    monkeypatch.delenv("ONNX_MODELS_CONFIG", raising=False)
     monkeypatch.setenv("MAX_VIDEO_SIZE_MB", "50")
 
     import importlib

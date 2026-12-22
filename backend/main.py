@@ -47,7 +47,8 @@ class AnalysisResult(BaseModel):
     id: str
     filename: str
     status: str
-    trust_score: float
+    trust_score: Optional[float] = None
+    calibrated: bool = False
     verdict: str
     confidence: str
     metadata_score: float
@@ -59,6 +60,9 @@ class AnalysisResult(BaseModel):
     media_type: Optional[str] = None
     cache: Optional[Dict[str, Any]] = None
     models: List[Dict[str, Any]] = Field(default_factory=list)
+    agreement: Optional[str] = None
+    evidence_tracks: Optional[Dict[str, Any]] = None
+    frequency: Optional[Dict[str, Any]] = None
     source_type: Optional[str] = None
     source_label: Optional[str] = None
     source_url: Optional[str] = None
@@ -102,11 +106,18 @@ def _store_result(
     details["video"] = payload.get("video") or details.get("video")
     details["heatmap_base64"] = payload.get("heatmap_base64")
     details["source_url"] = source_url
+    details["evidence_tracks"] = payload.get("evidence_tracks") or details.get("evidence_tracks")
+    details["frequency"] = payload.get("frequency") or details.get("frequency")
+    details["agreement"] = payload.get("agreement") or details.get("agreement")
+    details["calibrated"] = bool(payload.get("calibrated"))
+    raw_trust = payload.get("trust_score")
+    trust_score = float(raw_trust) if isinstance(raw_trust, (int, float)) else None
     result = AnalysisResult(
         id=analysis_id,
         filename=filename,
         status=payload.get("status", "completed"),
-        trust_score=float(payload.get("trust_score") or 0.0),
+        trust_score=trust_score,
+        calibrated=bool(payload.get("calibrated")),
         verdict=payload.get("verdict") or "Unverified / Inconclusive",
         confidence=payload.get("confidence") or "low",
         metadata_score=float(payload.get("metadata_score") or 0.0),
@@ -118,6 +129,9 @@ def _store_result(
         media_type=payload.get("media_type") or "image",
         cache=payload.get("cache"),
         models=details["models"],
+        agreement=details.get("agreement") or (payload.get("detector") or {}).get("agreement"),
+        evidence_tracks=details.get("evidence_tracks"),
+        frequency=details.get("frequency"),
         source_type=source_type,
         source_label=source_label or filename,
         source_url=source_url,
@@ -159,7 +173,8 @@ async def save_and_analyze(
             id=analysis_id,
             filename=safe_name,
             status="failed",
-            trust_score=0.0,
+            trust_score=None,
+            calibrated=False,
             verdict="Unverified / Inconclusive",
             confidence="low",
             metadata_score=0.0,
@@ -185,7 +200,7 @@ def _notify_twilio(to_number: str, result: AnalysisResult) -> None:
         content_vars = json.dumps(
             {
                 "1": result.verdict,
-                "2": f"{int(result.trust_score)}%",
+                "2": "uncalibrated" if result.trust_score is None else f"{int(result.trust_score)}%",
                 "3": f"{PUBLIC_APP_URL}/scans/{result.id}",
             }
         )

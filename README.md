@@ -13,6 +13,16 @@ tool-media-auth-dashboard is a React + TypeScript checker (Vite, Tailwind) wired
 
 A cryptographically valid C2PA capture signature or explicit AI disclosure is never overridden by a probabilistic ML score.
 
+Results are categorical until a real labeled dataset is used for calibration: `trust_score` is `null` and `calibrated` is `false`. Evidence is split into four tracks: Provenance, Digital Forensics, Physical Consistency, and Audio. Physical Consistency and Audio stay `not_configured` until Phase 3B. ELA and FFT are supporting Digital Forensics context only.
+
+### Local benchmark
+
+From `backend/`, evaluate personal folders of known-real and known-AI images without storing or uploading the raw files:
+
+```bash
+python -m benchmarks.evaluate --real-dir /path/to/camera --ai-dir /path/to/ai --output report.json
+```
+
 Uploaded files are validated, analyzed in memory, and discarded immediately after processing. A local SQLite cache stores SHA-256 / perceptual hashes plus verdict metadata only — never raw image bytes.
 
 ## Quickstart
@@ -81,6 +91,8 @@ This project is not being published as a public service. If you later host it fo
 | `ONNX_INPUT_LAYOUT` | backend | `auto` (default), `nchw`, or `nhwc`. Symbolic 4D Hugging Face inputs default to NCHW |
 | `ONNX_NORMALIZATION` | backend | `imagenet` (default), `half` / `0.5` / `neg1_1`, or `unit` / `none` |
 | `ONNX_RESIZE_MODE` | backend | `bilinear` (default) or `bicubic` |
+| `ONNX_MODELS_JSON` | backend | JSON array of local ONNX model configs for a side-by-side CPU ensemble |
+| `ONNX_MODELS_CONFIG` | backend | Path to a JSON file with the same multi-model array |
 | `DETECTOR_FAKE_THRESHOLD` | backend | AI probability treated as a strong ML signal (default `0.80`) |
 | `SCAN_CACHE_DB_PATH` | backend | SQLite path for hash + verdict cache |
 | `PHASH_MAX_DISTANCE` | backend | Max Hamming distance for a perceptual near-duplicate (default `4`) |
@@ -102,6 +114,8 @@ See `backend/.env.example` and `.env.example`. Never commit real tokens.
 │   ├── scan_store.py           # Persistent scan history without raw media
 │   ├── url_fetch.py            # SSRF-safe POST /analyze-url downloads
 │   ├── analyzers/detectors/    # Hugging Face, ONNX, and honest fallback providers
+│   ├── analyzers/forensics/    # FFT frequency-domain supporting analyzer
+│   ├── benchmarks/evaluate.py  # Local FPR/FNR calibration CLI
 │   └── tests/
 ├── src/
 │   ├── app/App.tsx             # Personal checker on /

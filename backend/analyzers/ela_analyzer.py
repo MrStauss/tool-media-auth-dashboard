@@ -70,7 +70,11 @@ class ELAAnalyzer:
             "suspicious_regions": suspicious_regions[:10],
             "heatmap_base64": self._generate_heatmap_base64(diff_enhanced),
             "probabilistic": True,
-            "note": "ELA is a probabilistic forensic signal and is not proof of manipulation.",
+            "supporting_only": True,
+            "note": (
+                "ELA is compression/re-save context only. Social-media recompression and ordinary "
+                "JPEG edits often raise ELA, so it is not proof of AI generation."
+            ),
         }
 
     async def analyze(self, image_path: Union[Path, bytes]) -> Dict[str, Any]:

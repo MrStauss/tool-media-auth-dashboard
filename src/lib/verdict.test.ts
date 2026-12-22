@@ -19,7 +19,8 @@ const sample = (overrides: Partial<AnalysisResponse> = {}): AnalysisResponse => 
   id: 'abc123',
   filename: 'photo.jpg',
   status: 'completed',
-  trust_score: 0,
+  trust_score: null,
+  calibrated: false,
   verdict: 'Unverified / Inconclusive',
   confidence: 'low',
   metadata_score: 0,
@@ -87,6 +88,7 @@ describe('API mapping', () => {
     expect(cacheBadgeLabel({ hit: false })).toBeNull();
     expect(detectorEnableHint({ available: false })).toMatch(/HF_API_TOKEN/);
     expect(detectorEnableHint({ available: false })).toMatch(/DETECTOR_MODEL_PATH/);
+    expect(detectorEnableHint({ available: false })).toMatch(/ONNX_MODELS_JSON/);
   });
 
   it('builds external verify links and uses public URLs when available', () => {
