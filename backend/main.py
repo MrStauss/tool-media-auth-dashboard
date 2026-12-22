@@ -4,12 +4,12 @@ import json
 import os
 import uuid
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import uvicorn
-from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from config import (
@@ -18,20 +18,19 @@ from config import (
     TWILIO_AUTH_TOKEN,
     TWILIO_CONTENT_SID,
     TWILIO_WHATSAPP_NUMBER,
-    UPLOAD_DIR,
     cors_allow_credentials,
     cors_origins,
 )
 from integrations.whatsapp import WhatsAppIntegration
-from pipeline import analyze_bytes
-from upload_safety import read_upload_bytes, sanitize_filename, validate_image_bytes
-
-UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+from pipeline import analyze_with_cache
+from scan_store import clear_scans, delete_scan, get_scan as load_scan, list_scans, save_scan
+from upload_safety import read_upload_bytes, sanitize_filename, validate_media_bytes
+from url_fetch import fetch_public_media, sanitize_source_url, source_label_from_url
 
 app = FastAPI(
     title="Media Authentication API",
-    description="Phase 1 backend: honest provenance, metadata, and forensic checks",
-    version="2.0.0",
+    description="Personal media checker: provenance, metadata, forensics, optional ML detector, and local hash cache",
+    version="2.2.0",
 )
 
 _origins = cors_origins()
@@ -57,25 +56,52 @@ class AnalysisResult(BaseModel):
     created_at: str
     evidence: List[str] = Field(default_factory=list)
     mime_type: Optional[str] = None
+    media_type: Optional[str] = None
+    cache: Optional[Dict[str, Any]] = None
+    models: List[Dict[str, Any]] = Field(default_factory=list)
+    source_type: Optional[str] = None
+    source_label: Optional[str] = None
+    source_url: Optional[str] = None
+    video: Optional[Dict[str, Any]] = None
 
 
-analysis_db: Dict[str, AnalysisResult] = {}
+class AnalyzeUrlRequest(BaseModel):
+    url: str
+    bypass_cache: bool = False
 
 
 def _utcnow() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def _store_result(analysis_id: str, filename: str, payload: Dict[str, Any]) -> AnalysisResult:
+def _truthy(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return False
+    return str(value).strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _store_result(
+    analysis_id: str,
+    filename: str,
+    payload: Dict[str, Any],
+    *,
+    source_type: str = "upload",
+    source_label: Optional[str] = None,
+    source_url: Optional[str] = None,
+) -> AnalysisResult:
     details = dict(payload.get("details") or {})
     details["evidence"] = payload.get("evidence") or []
     details["why"] = payload.get("why") or payload.get("evidence") or []
     details["c2pa_raw"] = payload.get("c2pa")
     details["ela"] = payload.get("ela")
     details["detector"] = payload.get("detector")
-    # Heatmap is stripped from the ELA summary; keep it on the stored scan so the
-    # checker UI can toggle the probabilistic visual aid.
+    details["cache"] = payload.get("cache")
+    details["models"] = payload.get("models") or (payload.get("detector") or {}).get("models") or []
+    details["video"] = payload.get("video") or details.get("video")
     details["heatmap_base64"] = payload.get("heatmap_base64")
+    details["source_url"] = source_url
     result = AnalysisResult(
         id=analysis_id,
         filename=filename,
@@ -89,22 +115,49 @@ def _store_result(analysis_id: str, filename: str, payload: Dict[str, Any]) -> A
         created_at=_utcnow(),
         evidence=payload.get("evidence") or [],
         mime_type=payload.get("mime_type"),
+        media_type=payload.get("media_type") or "image",
+        cache=payload.get("cache"),
+        models=details["models"],
+        source_type=source_type,
+        source_label=source_label or filename,
+        source_url=source_url,
+        video=details.get("video"),
     )
-    analysis_db[analysis_id] = result
+    save_scan(result.model_dump())
     return result
 
 
-async def run_saved_analysis(analysis_id: str, file_path: Path, filename: str) -> AnalysisResult:
+async def save_and_analyze(
+    data: bytes,
+    original_filename: str,
+    *,
+    bypass_cache: bool = False,
+    source_type: str = "upload",
+    source_url: Optional[str] = None,
+) -> AnalysisResult:
+    validate_media_bytes(data)
+    analysis_id = str(uuid.uuid4())[:12]
+    safe_name = sanitize_filename(original_filename)
     try:
-        data = file_path.read_bytes()
-        payload = await analyze_bytes(data, filename=filename)
-        return _store_result(analysis_id, filename, payload)
+        payload = await analyze_with_cache(
+            data,
+            filename=safe_name,
+            bypass_cache=bypass_cache,
+        )
+        return _store_result(
+            analysis_id,
+            safe_name,
+            payload,
+            source_type=source_type,
+            source_label=source_label_from_url(source_url) if source_url else safe_name,
+            source_url=source_url,
+        )
     except HTTPException:
         raise
     except Exception as exc:
         failed = AnalysisResult(
             id=analysis_id,
-            filename=filename,
+            filename=safe_name,
             status="failed",
             trust_score=0.0,
             verdict="Unverified / Inconclusive",
@@ -114,33 +167,12 @@ async def run_saved_analysis(analysis_id: str, file_path: Path, filename: str) -
             details={"error": str(exc)},
             created_at=_utcnow(),
             evidence=["Analysis failed before a verdict could be produced."],
+            source_type=source_type,
+            source_label=safe_name,
+            source_url=source_url,
         )
-        analysis_db[analysis_id] = failed
+        save_scan(failed.model_dump())
         return failed
-    finally:
-        file_path.unlink(missing_ok=True)
-
-
-async def save_and_analyze(data: bytes, original_filename: str) -> AnalysisResult:
-    validate_image_bytes(data)
-    analysis_id = str(uuid.uuid4())[:12]
-    safe_name = sanitize_filename(original_filename)
-    path = UPLOAD_DIR / f"{analysis_id}_{safe_name}"
-    path.write_bytes(data)
-    pending = AnalysisResult(
-        id=analysis_id,
-        filename=safe_name,
-        status="processing",
-        trust_score=0.0,
-        verdict="pending",
-        confidence="low",
-        metadata_score=0.0,
-        forensic_score=0.0,
-        details={},
-        created_at=_utcnow(),
-    )
-    analysis_db[analysis_id] = pending
-    return await run_saved_analysis(analysis_id, path, safe_name)
 
 
 def _notify_twilio(to_number: str, result: AnalysisResult) -> None:
@@ -173,16 +205,74 @@ async def health() -> Dict[str, str]:
 
 
 @app.post("/analyze", response_model=AnalysisResult)
-async def analyze_media(file: UploadFile = File(...)):
+async def analyze_media(
+    file: UploadFile = File(...),
+    bypass_cache: bool = Query(False),
+    bypass_cache_form: Optional[str] = Form(None, alias="bypass_cache"),
+    source_type: Optional[str] = Form(None),
+):
     data = await read_upload_bytes(file)
-    return await save_and_analyze(data, file.filename or "upload.bin")
+    force_fresh = _truthy(bypass_cache) or _truthy(bypass_cache_form)
+    kind_source = source_type if source_type in {"upload", "paste", "url"} else "upload"
+    return await save_and_analyze(
+        data,
+        file.filename or "upload.bin",
+        bypass_cache=force_fresh,
+        source_type=kind_source,
+    )
+
+
+@app.post("/analyze-url")
+async def analyze_url(body: AnalyzeUrlRequest):
+    fetched = await fetch_public_media(body.url)
+    if fetched.get("kind") == "webpage":
+        return JSONResponse(
+            status_code=200,
+            content={
+                "status": "webpage",
+                "verdict": "Unverified / Inconclusive",
+                "media_type": None,
+                "source_type": "url",
+                "source_url": fetched.get("url"),
+                "source_label": source_label_from_url(fetched.get("url") or body.url),
+                "message": fetched.get("message"),
+                "evidence": [fetched.get("message")],
+            },
+        )
+    filename = source_label_from_url(fetched["url"]).replace("/", "_") or "linked_media"
+    return await save_and_analyze(
+        fetched["data"],
+        filename,
+        bypass_cache=body.bypass_cache,
+        source_type="url",
+        source_url=fetched["url"],
+    )
+
+
+@app.get("/scans")
+async def list_scan_history(limit: int = Query(50, ge=1, le=100), offset: int = Query(0, ge=0)):
+    return {"items": list_scans(limit=limit, offset=offset), "limit": limit, "offset": offset}
+
+
+@app.delete("/scans")
+async def clear_scan_history():
+    deleted = clear_scans()
+    return {"deleted": deleted}
 
 
 @app.get("/scans/{scan_id}", response_model=AnalysisResult)
 async def get_scan(scan_id: str):
-    if scan_id not in analysis_db:
+    stored = load_scan(scan_id)
+    if not stored:
         raise HTTPException(status_code=404, detail="Scan not found")
-    return analysis_db[scan_id]
+    return stored
+
+
+@app.delete("/scans/{scan_id}")
+async def delete_scan_history(scan_id: str):
+    if not delete_scan(scan_id):
+        raise HTTPException(status_code=404, detail="Scan not found")
+    return {"deleted": True, "id": scan_id}
 
 
 @app.get("/result/{scan_id}", response_model=AnalysisResult)
@@ -227,14 +317,16 @@ async def evolution_webhook(request: Request):
             "from": from_number,
         }
 
-    import httpx
+    fetched = await fetch_public_media(media_url)
+    if fetched.get("kind") == "webpage" or "data" not in fetched:
+        return {"status": "accepted", "analyzed": False, "reason": fetched.get("message") or "not media"}
 
-    async with httpx.AsyncClient(timeout=30.0) as client:
-        response = await client.get(media_url)
-        response.raise_for_status()
-        media_bytes = response.content
-
-    result = await save_and_analyze(media_bytes, media.get("fileName") or "whatsapp_media.jpg")
+    result = await save_and_analyze(
+        fetched["data"],
+        media.get("fileName") or "whatsapp_media.jpg",
+        source_type="url",
+        source_url=sanitize_source_url(media_url),
+    )
     if from_number:
         _notify_twilio(from_number, result)
     return {"status": "success", "id": result.id, "verdict": result.verdict}

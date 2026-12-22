@@ -11,7 +11,7 @@ export const VERDICTS = [
 
 export type VerdictLabel = (typeof VERDICTS)[number];
 
-export type ScanStatus = 'processing' | 'completed' | 'failed' | string;
+export type ScanStatus = 'processing' | 'completed' | 'failed' | 'webpage' | string;
 
 export interface C2paDetails {
   exists?: boolean | null;
@@ -35,6 +35,11 @@ export interface ForensicDetails {
   ela_probabilistic?: boolean | null;
   detector_available?: boolean | null;
   detector_reason?: string | null;
+  detector_provider?: string | null;
+  detector_model?: string | null;
+  ai_probability?: number | null;
+  confidence_band?: string | null;
+  disclaimer?: string | null;
 }
 
 export interface AiDisclosureDetails {
@@ -52,7 +57,48 @@ export interface DetectorDetails {
   configured?: boolean | null;
   prediction?: string | null;
   fake_probability?: number | null;
+  ai_probability?: number | null;
+  median_ai_probability?: number | null;
+  confidence_band?: string | null;
+  provider?: string | null;
+  model_name?: string | null;
+  disclaimer?: string | null;
   reason?: string | null;
+  models?: ModelResult[] | null;
+}
+
+export interface ModelResult {
+  provider?: string | null;
+  model_name?: string | null;
+  available?: boolean | null;
+  ai_probability?: number | null;
+  median_ai_probability?: number | null;
+  confidence_band?: string | null;
+  error?: string | null;
+  disclaimer?: string | null;
+}
+
+export interface CacheDetails {
+  hit?: boolean | null;
+  match_type?: 'exact' | 'perceptual' | string | null;
+  hamming_distance?: number | null;
+  sha256?: string | null;
+  phash?: string | null;
+  cached_at?: string | null;
+}
+
+export interface VideoDetails {
+  frames_sampled?: number | null;
+  highest_ai_probability?: number | null;
+  median_ai_probability?: number | null;
+  decode_error?: string | null;
+  frames?: Array<{
+    index?: number;
+    timestamp_sec?: number | null;
+    ela_score?: number | null;
+    ai_probability?: number | null;
+    confidence_band?: string | null;
+  }>;
 }
 
 export interface AnalysisDetails {
@@ -65,7 +111,11 @@ export interface AnalysisDetails {
   ai_disclosure?: AiDisclosureDetails | null;
   ela?: Record<string, unknown> | null;
   detector?: DetectorDetails | null;
+  cache?: CacheDetails | null;
+  models?: ModelResult[] | null;
+  video?: VideoDetails | null;
   heatmap_base64?: string | null;
+  source_url?: string | null;
   error?: string | null;
 }
 
@@ -82,6 +132,37 @@ export interface AnalysisResponse {
   created_at: string;
   evidence: string[];
   mime_type?: string | null;
+  media_type?: string | null;
+  cache?: CacheDetails | null;
+  models?: ModelResult[] | null;
+  source_type?: string | null;
+  source_label?: string | null;
+  source_url?: string | null;
+  video?: VideoDetails | null;
+  message?: string | null;
+}
+
+export interface ScanHistoryItem {
+  id: string;
+  created_at: string;
+  source_type: string;
+  source_label: string;
+  media_type: string;
+  verdict: string;
+  confidence_band?: string | null;
+  ai_probability?: number | null;
+  cache_hit?: boolean;
+  evidence?: string[];
+  filename?: string | null;
+}
+
+export interface WebpageCheckResponse {
+  status: 'webpage';
+  verdict: string;
+  message: string;
+  source_url?: string | null;
+  source_label?: string | null;
+  evidence?: string[];
 }
 
 export class ApiError extends Error {
@@ -98,16 +179,16 @@ export function friendlyApiMessage(status: number | undefined, detail: unknown):
   const parsed = stringifyDetail(detail);
 
   if (status === 413) {
-    return parsed || 'This file is too large. Upload an image under the server size limit.';
+    return parsed || 'This file is too large. Upload a smaller image or video.';
   }
   if (status === 400) {
-    return parsed || 'This file is not a valid image. Upload a JPEG, PNG, WEBP, GIF, or TIFF.';
+    return parsed || 'This file or link could not be checked. Use an original image, video, or direct media URL.';
   }
   if (status === 404) {
     return parsed || 'That scan could not be found.';
   }
   if (status && status >= 500) {
-    return parsed || 'The analysis service failed while checking this image.';
+    return parsed || 'The analysis service failed while checking this media.';
   }
   return parsed || 'The analysis request failed.';
 }
@@ -148,13 +229,24 @@ function unreachableError(): ApiError {
   );
 }
 
-export async function uploadMedia(file: File): Promise<AnalysisResponse> {
+export async function uploadMedia(
+  file: File,
+  options?: { bypassCache?: boolean; sourceType?: 'upload' | 'paste' },
+): Promise<AnalysisResponse> {
   const formData = new FormData();
   formData.append('file', file);
+  formData.append('source_type', options?.sourceType || 'upload');
+  if (options?.bypassCache) {
+    formData.append('bypass_cache', 'true');
+  }
+
+  const url = options?.bypassCache
+    ? `${API_URL}/analyze?bypass_cache=true`
+    : `${API_URL}/analyze`;
 
   let response: Response;
   try {
-    response = await fetch(`${API_URL}/analyze`, {
+    response = await fetch(url, {
       method: 'POST',
       body: formData,
     });
@@ -167,6 +259,28 @@ export async function uploadMedia(file: File): Promise<AnalysisResponse> {
   }
 
   return response.json() as Promise<AnalysisResponse>;
+}
+
+export async function analyzeUrl(
+  url: string,
+  options?: { bypassCache?: boolean },
+): Promise<AnalysisResponse | WebpageCheckResponse> {
+  let response: Response;
+  try {
+    response = await fetch(`${API_URL}/analyze-url`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url, bypass_cache: Boolean(options?.bypassCache) }),
+    });
+  } catch {
+    throw unreachableError();
+  }
+
+  if (!response.ok) {
+    throw await readError(response);
+  }
+
+  return response.json() as Promise<AnalysisResponse | WebpageCheckResponse>;
 }
 
 export async function getScan(id: string): Promise<AnalysisResponse> {
@@ -182,6 +296,44 @@ export async function getScan(id: string): Promise<AnalysisResponse> {
   }
 
   return response.json() as Promise<AnalysisResponse>;
+}
+
+export async function listScans(limit = 50, offset = 0): Promise<ScanHistoryItem[]> {
+  let response: Response;
+  try {
+    response = await fetch(`${API_URL}/scans?limit=${limit}&offset=${offset}`);
+  } catch {
+    throw unreachableError();
+  }
+  if (!response.ok) {
+    throw await readError(response);
+  }
+  const payload = (await response.json()) as { items?: ScanHistoryItem[] };
+  return payload.items ?? [];
+}
+
+export async function deleteScan(id: string): Promise<void> {
+  let response: Response;
+  try {
+    response = await fetch(`${API_URL}/scans/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  } catch {
+    throw unreachableError();
+  }
+  if (!response.ok) {
+    throw await readError(response);
+  }
+}
+
+export async function clearScans(): Promise<void> {
+  let response: Response;
+  try {
+    response = await fetch(`${API_URL}/scans`, { method: 'DELETE' });
+  } catch {
+    throw unreachableError();
+  }
+  if (!response.ok) {
+    throw await readError(response);
+  }
 }
 
 export async function waitForScan(
@@ -211,10 +363,60 @@ export async function waitForScan(
   return current;
 }
 
+export function cacheBadgeLabel(cache: CacheDetails | null | undefined): string | null {
+  if (!cache?.hit) return null;
+  if (cache.match_type === 'perceptual') return 'Cached · near match';
+  return 'Cached · exact match';
+}
+
+export function detectorEnableHint(detector: DetectorDetails | null | undefined): string {
+  if (detector?.available) {
+    return detector.disclaimer || 'Probabilistic — verify source';
+  }
+  return (
+    detector?.reason ||
+    'No ML detector is configured yet. Set HF_API_TOKEN for Hugging Face Inference, or DETECTOR_MODEL_PATH for a local ONNX model.'
+  );
+}
+
 export function evidenceBullets(result: AnalysisResponse): string[] {
   const fromTop = result.evidence?.filter(Boolean) ?? [];
   if (fromTop.length > 0) return fromTop;
   const fromWhy = result.details?.why?.filter(Boolean) ?? [];
   if (fromWhy.length > 0) return fromWhy;
   return result.details?.evidence?.filter(Boolean) ?? [];
+}
+
+export function modelResults(result: AnalysisResponse): ModelResult[] {
+  return result.models || result.details?.models || result.details?.detector?.models || [];
+}
+
+export function isHttpUrl(value: string): boolean {
+  try {
+    const parsed = new URL(value.trim());
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+export function externalVerifyLinks(sourceUrl?: string | null): Array<{ label: string; href: string }> {
+  const publicUrl = sourceUrl && isHttpUrl(sourceUrl) ? sourceUrl : null;
+  return [
+    { label: 'SynthID Detector', href: 'https://synthid.com' },
+    { label: 'OpenAI Verify', href: 'https://openai.com/verify' },
+    { label: 'Content Credentials Verify', href: 'https://contentcredentials.org/verify' },
+    {
+      label: 'Google Lens',
+      href: publicUrl
+        ? `https://lens.google.com/uploadbyurl?url=${encodeURIComponent(publicUrl)}`
+        : 'https://lens.google.com/',
+    },
+    {
+      label: 'TinEye',
+      href: publicUrl
+        ? `https://tineye.com/search?url=${encodeURIComponent(publicUrl)}`
+        : 'https://tineye.com/',
+    },
+  ];
 }

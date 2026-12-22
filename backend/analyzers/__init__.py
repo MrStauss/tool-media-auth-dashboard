@@ -1,1 +1,1 @@
-"""Media analysis modules used by the Phase 1 pipeline."""
+"""Media analysis modules used by the analysis pipeline."""

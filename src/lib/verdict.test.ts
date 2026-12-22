@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import type { AnalysisResponse } from '../services/api';
-import { evidenceBullets, friendlyApiMessage } from '../services/api';
+import {
+  cacheBadgeLabel,
+  detectorEnableHint,
+  evidenceBullets,
+  externalVerifyLinks,
+  friendlyApiMessage,
+  isHttpUrl,
+} from '../services/api';
 import {
   buildEvidenceReport,
   buildPlainTextSummary,
@@ -72,5 +79,29 @@ describe('API mapping', () => {
     const report = buildEvidenceReport(result);
     expect(report.verdict).toBe('Suspicious / Likely AI');
     expect(JSON.stringify(report)).not.toContain('heatmap_base64');
+  });
+
+  it('labels cache hits and explains how to enable a detector', () => {
+    expect(cacheBadgeLabel({ hit: true, match_type: 'exact' })).toBe('Cached · exact match');
+    expect(cacheBadgeLabel({ hit: true, match_type: 'perceptual' })).toBe('Cached · near match');
+    expect(cacheBadgeLabel({ hit: false })).toBeNull();
+    expect(detectorEnableHint({ available: false })).toMatch(/HF_API_TOKEN/);
+    expect(detectorEnableHint({ available: false })).toMatch(/DETECTOR_MODEL_PATH/);
+  });
+
+  it('builds external verify links and uses public URLs when available', () => {
+    expect(isHttpUrl('https://cdn.example.com/a.jpg')).toBe(true);
+    expect(isHttpUrl('javascript:alert(1)')).toBe(false);
+    const local = externalVerifyLinks(null);
+    expect(local.map((item) => item.label)).toEqual([
+      'SynthID Detector',
+      'OpenAI Verify',
+      'Content Credentials Verify',
+      'Google Lens',
+      'TinEye',
+    ]);
+    const linked = externalVerifyLinks('https://cdn.example.com/a.jpg');
+    expect(linked.find((item) => item.label === 'Google Lens')?.href).toContain('uploadbyurl');
+    expect(linked.find((item) => item.label === 'TinEye')?.href).toContain('tineye.com/search?url=');
   });
 });
