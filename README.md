@@ -76,7 +76,11 @@ This project is not being published as a public service. If you later host it fo
 | `HF_INFERENCE_URL` | backend | Inference base URL (default Hugging Face router) |
 | `HF_INFERENCE_TIMEOUT` | backend | Seconds before a remote detector request fails closed |
 | `DETECTOR_MODEL_PATH` | backend | Local `.onnx` file for the optional CPU adapter |
-| `ONNX_AI_CLASS_INDEX` | backend | Output index treated as the AI class (default `1`) |
+| `ONNX_AI_CLASS_INDEX` | backend | Output index treated as the AI class (default `1`). Hugging Face models such as SMOGY, Organika, and Tamarillo use `0` for artificial |
+| `ONNX_INPUT_SIZE` | backend | Fallback square size when the ONNX graph leaves H/W symbolic (default `224`) |
+| `ONNX_INPUT_LAYOUT` | backend | `auto` (default), `nchw`, or `nhwc`. Symbolic 4D Hugging Face inputs default to NCHW |
+| `ONNX_NORMALIZATION` | backend | `imagenet` (default), `half` / `0.5` / `neg1_1`, or `unit` / `none` |
+| `ONNX_RESIZE_MODE` | backend | `bilinear` (default) or `bicubic` |
 | `DETECTOR_FAKE_THRESHOLD` | backend | AI probability treated as a strong ML signal (default `0.80`) |
 | `SCAN_CACHE_DB_PATH` | backend | SQLite path for hash + verdict cache |
 | `PHASH_MAX_DISTANCE` | backend | Max Hamming distance for a perceptual near-duplicate (default `4`) |

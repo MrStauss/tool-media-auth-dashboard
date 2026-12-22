@@ -102,6 +102,26 @@ def onnx_input_size() -> int:
     return size if size > 0 else 224
 
 
+VALID_ONNX_INPUT_LAYOUTS = {"auto", "nchw", "nhwc"}
+VALID_ONNX_NORMALIZATION = {"imagenet", "half", "0.5", "neg1_1", "unit", "none"}
+VALID_ONNX_RESIZE_MODES = {"bilinear", "bicubic"}
+
+
+def onnx_input_layout() -> str:
+    value = _env("ONNX_INPUT_LAYOUT", "auto").lower() or "auto"
+    return value if value in VALID_ONNX_INPUT_LAYOUTS else "auto"
+
+
+def onnx_normalization() -> str:
+    value = _env("ONNX_NORMALIZATION", "imagenet").lower() or "imagenet"
+    return value if value in VALID_ONNX_NORMALIZATION else "imagenet"
+
+
+def onnx_resize_mode() -> str:
+    value = _env("ONNX_RESIZE_MODE", "bilinear").lower() or "bilinear"
+    return value if value in VALID_ONNX_RESIZE_MODES else "bilinear"
+
+
 def scan_cache_db_path() -> Path:
     raw = _env("SCAN_CACHE_DB_PATH")
     if raw:

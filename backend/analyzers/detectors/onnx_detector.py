@@ -10,10 +10,20 @@ import numpy as np
 from PIL import Image
 
 from analyzers.detectors.base import scored_result, unavailable_result
-from config import detector_model_path, onnx_ai_class_index, onnx_input_size
+from config import (
+    detector_model_path,
+    onnx_ai_class_index,
+    onnx_input_layout,
+    onnx_input_size,
+    onnx_normalization,
+    onnx_resize_mode,
+)
 
 IMAGENET_MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
 IMAGENET_STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
+HALF_MEAN = np.array([0.5, 0.5, 0.5], dtype=np.float32)
+HALF_STD = np.array([0.5, 0.5, 0.5], dtype=np.float32)
+CHANNEL_COUNTS = {1, 3}
 
 
 def _import_onnxruntime():
@@ -111,10 +121,14 @@ class OnnxDetector:
             raise ValueError("ONNX model has no inputs")
         spec = inputs[0]
         image = Image.open(io.BytesIO(data)).convert("RGB")
-        height, width, channels_first = _input_geometry(spec.shape, self.input_size)
-        image = image.resize((width, height), Image.Resampling.BILINEAR)
+        height, width, channels_first = _input_geometry(
+            spec.shape,
+            self.input_size,
+            layout=onnx_input_layout(),
+        )
+        image = image.resize((width, height), _resize_filter(onnx_resize_mode()))
         array = np.asarray(image, dtype=np.float32) / 255.0
-        array = (array - IMAGENET_MEAN) / IMAGENET_STD
+        array = _normalize_pixels(array, onnx_normalization())
         if channels_first:
             array = np.transpose(array, (2, 0, 1))
         tensor = np.expand_dims(array, axis=0).astype(np.float32)
@@ -140,18 +154,79 @@ class OnnxDetector:
         return float(probs[index])
 
 
-def _input_geometry(shape, fallback: int) -> tuple[int, int, bool]:
-    dims = [dim if isinstance(dim, int) and dim > 0 else None for dim in (shape or [])]
+def _fixed_positive_int(value) -> Optional[int]:
+    if isinstance(value, bool) or value is None or isinstance(value, str):
+        return None
+    try:
+        as_int = int(value)
+    except (TypeError, ValueError):
+        return None
+    if as_int <= 0:
+        return None
+    try:
+        if float(value) != float(as_int):
+            return None
+    except (TypeError, ValueError):
+        return None
+    return as_int
+
+
+def _spatial_dim(value, fallback: int) -> int:
+    return _fixed_positive_int(value) or fallback
+
+
+def _is_channel_count(value) -> bool:
+    return _fixed_positive_int(value) in CHANNEL_COUNTS
+
+
+def _channels_first(shape, layout: str) -> bool:
+    selected = (layout or "auto").strip().lower() or "auto"
+    if selected == "nchw":
+        return True
+    if selected == "nhwc":
+        return False
+    dims = list(shape or [])
+    dim1 = dims[1] if len(dims) > 1 else None
+    dim3 = dims[3] if len(dims) > 3 else None
+    # Fixed NCHW channel axis wins when dim 1 is 1 or 3.
+    if _is_channel_count(dim1):
+        return True
+    # Explicit NHWC: last dim is 1 or 3 and dim 1 is not a channel count.
+    if _is_channel_count(dim3):
+        return False
+    # Symbolic Hugging Face exports use names such as num_channels / channels,
+    # or leave channel dims unset. Default those 4D graphs to NCHW.
+    return True
+
+
+def _input_geometry(shape, fallback: int, layout: str = "auto") -> tuple[int, int, bool]:
+    dims = list(shape or [])
     if len(dims) == 4:
-        # NCHW if channel dim is 1 or 3; otherwise assume NHWC.
-        if dims[1] in {1, 3}:
-            height = dims[2] or fallback
-            width = dims[3] or fallback
+        channels_first = _channels_first(dims, layout)
+        if channels_first:
+            height = _spatial_dim(dims[2], fallback)
+            width = _spatial_dim(dims[3], fallback)
             return height, width, True
-        height = dims[1] or fallback
-        width = dims[2] or fallback
+        height = _spatial_dim(dims[1], fallback)
+        width = _spatial_dim(dims[2], fallback)
         return height, width, False
     return fallback, fallback, True
+
+
+def _normalize_pixels(array: np.ndarray, mode: str) -> np.ndarray:
+    selected = (mode or "imagenet").strip().lower() or "imagenet"
+    if selected in {"half", "0.5", "neg1_1"}:
+        return (array - HALF_MEAN) / HALF_STD
+    if selected in {"unit", "none"}:
+        return array
+    return (array - IMAGENET_MEAN) / IMAGENET_STD
+
+
+def _resize_filter(mode: str):
+    selected = (mode or "bilinear").strip().lower() or "bilinear"
+    if selected == "bicubic":
+        return Image.Resampling.BICUBIC
+    return Image.Resampling.BILINEAR
 
 
 def _softmax(values: np.ndarray) -> np.ndarray:
